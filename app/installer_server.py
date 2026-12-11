@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Easy AI Skill Installer — Zero-Dependency Visual GUI for macOS, Windows & Linux.
+"""Easy AI Skill Installer v1.1 — Zero-Dependency Visual GUI for macOS, Windows & Linux.
 
 Runs 100% locally on 127.0.0.1 with zero external Python packages.
 - Drag & drop ANY agentskills.io SKILL.md .zip package (or pass a .zip path via CLI).
 - Installs a single master copy to ~/.agents/skills/<skill-name>/ and automatically
-  links/syncs Hermes Agent, Claude Code, Gemini CLI, Grok Build, Cursor, Windsurf,
-  and Goose (while respecting Hermes external_dirs to prevent duplicate warnings).
-- Provides guided 1-click upload helpers (Show ZIP, Show Folder, Copy SKILL.md)
-  and an interactive Claude checklist for cloud web apps.
+  links/syncs Hermes Agent, Claude Code, Google Antigravity IDE, Gemini CLI,
+  Grok Build, Cursor, Windsurf, and Goose.
+- Optional "Ignore in Google Antigravity IDE" checkbox during install (writes
+  ~/.gemini/config/skills.json exclude entry and skips Antigravity/Gemini paths).
+- Dedicated "Google Antigravity IDE — Active & Disabled Skills" section to inspect
+  currently loaded Antigravity skills and disable or re-enable them non-destructively.
 """
+
+from __future__ import annotations
 
 import base64
 import io
@@ -20,13 +24,14 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-PRELOAD_ZIP: Path | None = None
+PRELOAD_ZIP = None
 
 
 def find_sample_zip() -> Path | None:
@@ -46,12 +51,18 @@ def get_home() -> Path:
 
 
 def get_platforms(home: Path):
+    ag_detected = (
+        (home / ".gemini" / "antigravity").exists()
+        or (home / ".gemini" / "config").exists()
+        or (home / ".gemini" / "antigravity-cli").exists()
+    )
     return [
         {
             "id": "agents",
-            "name": "Universal Shared Hub (Codex CLI, Gemini CLI, Cursor, VS Code/Copilot, Antigravity)",
+            "name": "Universal Shared Hub (Codex CLI, Gemini CLI, Cursor, VS Code/Copilot)",
             "short": "Universal Hub (~/.agents)",
             "detect_dir": home / ".agents",
+            "detected_override": None,
             "skills_dir": home / ".agents" / "skills",
             "master": True,
             "default_checked": True,
@@ -63,6 +74,7 @@ def get_platforms(home: Path):
             "name": "Hermes Agent (Nous Research)",
             "short": "Hermes Agent",
             "detect_dir": home / ".hermes",
+            "detected_override": None,
             "skills_dir": home / ".hermes" / "skills",
             "master": False,
             "default_checked": True,
@@ -74,6 +86,7 @@ def get_platforms(home: Path):
             "name": "Claude Code (Local CLI / VS Code)",
             "short": "Claude Code",
             "detect_dir": home / ".claude",
+            "detected_override": None,
             "skills_dir": home / ".claude" / "skills",
             "master": False,
             "default_checked": True,
@@ -81,10 +94,23 @@ def get_platforms(home: Path):
             "reload_hint": "Run /reload-skills in an open session, or start a new one",
         },
         {
+            "id": "antigravity",
+            "name": "Google Antigravity IDE (~/.gemini/config/skills)",
+            "short": "Google Antigravity IDE",
+            "detect_dir": home / ".gemini" / "antigravity",
+            "detected_override": ag_detected,
+            "skills_dir": home / ".gemini" / "config" / "skills",
+            "master": False,
+            "default_checked": True,
+            "invoke": "/skill-name",
+            "reload_hint": "Restart Antigravity IDE or run /skills reload",
+        },
+        {
             "id": "gemini",
-            "name": "Gemini CLI",
+            "name": "Gemini CLI (~/.gemini/skills)",
             "short": "Gemini CLI",
             "detect_dir": home / ".gemini",
+            "detected_override": None,
             "skills_dir": home / ".gemini" / "skills",
             "master": False,
             "default_checked": True,
@@ -96,6 +122,7 @@ def get_platforms(home: Path):
             "name": "Grok Build (xAI Local Agent)",
             "short": "Grok Build",
             "detect_dir": home / ".grok",
+            "detected_override": None,
             "skills_dir": home / ".grok" / "skills",
             "master": False,
             "default_checked": True,
@@ -107,6 +134,7 @@ def get_platforms(home: Path):
             "name": "Cursor IDE",
             "short": "Cursor",
             "detect_dir": home / ".cursor",
+            "detected_override": None,
             "skills_dir": home / ".cursor" / "skills",
             "master": False,
             "default_checked": True,
@@ -118,6 +146,7 @@ def get_platforms(home: Path):
             "name": "Windsurf",
             "short": "Windsurf",
             "detect_dir": home / ".codeium",
+            "detected_override": None,
             "skills_dir": home / ".codeium" / "windsurf" / "skills",
             "master": False,
             "default_checked": False,
@@ -129,6 +158,7 @@ def get_platforms(home: Path):
             "name": "Goose Agent",
             "short": "Goose",
             "detect_dir": home / ".config" / "goose",
+            "detected_override": None,
             "skills_dir": home / ".config" / "goose" / "skills",
             "master": False,
             "default_checked": False,
@@ -197,6 +227,427 @@ CLOUD_APPS = [
     },
 ]
 
+
+# ---------------------------------------------------------------------------
+# Google Antigravity IDE Management Helpers
+# ---------------------------------------------------------------------------
+
+def get_antigravity_manifest_path(home: Path) -> Path:
+    return home / ".gemini" / "config" / "skills.json"
+
+
+def get_antigravity_stash_dir(home: Path) -> Path:
+    return home / ".gemini" / ".antigravity-disabled"
+
+
+def get_antigravity_stash_manifest_path(home: Path) -> Path:
+    return get_antigravity_stash_dir(home) / "manifest.json"
+
+
+def get_antigravity_sources(home: Path, workspace_dir: Path | None = None):
+    sources = [
+        {
+            "id": "ag_config",
+            "label": "~/.gemini/config/skills",
+            "path": home / ".gemini" / "config" / "skills",
+            "direct_ag": True,
+            "shared_hub": False,
+        },
+        {
+            "id": "ag_ide",
+            "label": "~/.gemini/antigravity/skills",
+            "path": home / ".gemini" / "antigravity" / "skills",
+            "direct_ag": True,
+            "shared_hub": False,
+        },
+        {
+            "id": "ag_cli",
+            "label": "~/.gemini/antigravity-cli/skills",
+            "path": home / ".gemini" / "antigravity-cli" / "skills",
+            "direct_ag": True,
+            "shared_hub": False,
+        },
+        {
+            "id": "gemini_shared",
+            "label": "~/.gemini/skills",
+            "path": home / ".gemini" / "skills",
+            "direct_ag": True,
+            "shared_hub": False,
+        },
+        {
+            "id": "agents_hub",
+            "label": "~/.agents/skills",
+            "path": home / ".agents" / "skills",
+            "direct_ag": False,
+            "shared_hub": True,
+        },
+    ]
+    if workspace_dir:
+        ws = workspace_dir.expanduser().resolve()
+        if ws.exists() and ws.is_dir():
+            sources.append({
+                "id": "ws_agents",
+                "label": f"{ws.name}/.agents/skills",
+                "path": ws / ".agents" / "skills",
+                "direct_ag": False,
+                "shared_hub": False,
+                "workspace": True,
+            })
+            sources.append({
+                "id": "ws_agent_legacy",
+                "label": f"{ws.name}/.agent/skills",
+                "path": ws / ".agent" / "skills",
+                "direct_ag": False,
+                "shared_hub": False,
+                "workspace": True,
+            })
+    return sources
+
+
+def read_antigravity_manifest(home: Path) -> dict:
+    p = get_antigravity_manifest_path(home)
+    if not p.exists():
+        return {}
+    raw = p.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"~/.gemini/config/skills.json contains invalid JSON: {exc}")
+    if not isinstance(data, dict):
+        raise ValueError("~/.gemini/config/skills.json must be a JSON object.")
+    return data
+
+
+def write_antigravity_manifest(home: Path, data: dict) -> Path:
+    p = get_antigravity_manifest_path(home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def read_stash_manifest(home: Path) -> dict:
+    p = get_antigravity_stash_manifest_path(home)
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_stash_manifest(home: Path, data: dict) -> None:
+    p = get_antigravity_stash_manifest_path(home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def validate_skill_folder_name(skill_name: str) -> str:
+    clean = (skill_name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or clean in (".", "..") or ".." in clean:
+        raise ValueError(f"Invalid skill name: {skill_name!r}")
+    return clean
+
+
+def estimate_skill_tokens(skill_dir: Path, name: str, description: str) -> int:
+    # Antigravity loads skill metadata (name + description + header overhead) into context
+    base_chars = len(name) + len(description)
+    md = skill_dir / "SKILL.md"
+    if base_chars == 0 and md.exists():
+        try:
+            text = md.read_text(encoding="utf-8", errors="ignore")[:800]
+            base_chars = len(text)
+        except OSError:
+            pass
+    return max(20, int(round(base_chars / 3.6)) + 16)
+
+
+def is_same_resolved_dir(a: Path, b: Path) -> bool:
+    try:
+        return a.exists() and b.exists() and a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def set_antigravity_skill_state(home: Path, skill_name: str, enabled: bool) -> dict:
+    """Enable or disable a skill specifically for Google Antigravity IDE.
+
+    Non-destructive:
+    - Disabling adds the skill to ~/.gemini/config/skills.json ("exclude") AND
+      moves/records any direct copies/symlinks inside Antigravity/Gemini-specific
+      folders (~/.gemini/config/skills, ~/.gemini/antigravity/skills,
+      ~/.gemini/antigravity-cli/skills, ~/.gemini/skills) into
+      ~/.gemini/.antigravity-disabled/ so Antigravity cannot bypass skills.json.
+      Never modifies ~/.agents/skills, ~/.hermes/skills, ~/.claude/skills, etc.
+    - Enabling removes the skill from ~/.gemini/config/skills.json ("exclude") AND
+      restores any stashed Antigravity folders/symlinks.
+    """
+    skill_name = validate_skill_folder_name(skill_name)
+    manifest = read_antigravity_manifest(home)
+    excludes = [x for x in manifest.get("exclude", []) if isinstance(x, str)]
+    stash = read_stash_manifest(home)
+    agents_skills_dir = home / ".agents" / "skills"
+    actions = []
+
+    if not enabled:
+        if skill_name not in excludes:
+            excludes.append(skill_name)
+            excludes = sorted(set(excludes))
+            manifest["exclude"] = excludes
+            write_antigravity_manifest(home, manifest)
+            actions.append("Added to ~/.gemini/config/skills.json exclude list")
+        else:
+            actions.append("Already listed in ~/.gemini/config/skills.json exclude list")
+
+        skill_stash_entries = list(stash.get(skill_name, []))
+        for src in get_antigravity_sources(home):
+            if not src.get("direct_ag"):
+                continue
+            parent = src["path"]
+            # Safety guard: if user symlinked the entire folder to ~/.agents/skills, never touch master files!
+            if is_same_resolved_dir(parent, agents_skills_dir):
+                continue
+            item = parent / skill_name
+            if not (item.exists() or item.is_symlink()):
+                continue
+
+            if item.is_symlink():
+                link_target = os.readlink(item)
+                item.unlink()
+                skill_stash_entries = [
+                    e for e in skill_stash_entries
+                    if e.get("original_path") != str(item)
+                ]
+                skill_stash_entries.append({
+                    "kind": "symlink",
+                    "source_id": src["id"],
+                    "source_label": src["label"],
+                    "original_path": str(item),
+                    "target": link_target,
+                })
+                actions.append(f"Paused symlink in {src['label']}")
+            elif item.is_dir():
+                stash_dst = get_antigravity_stash_dir(home) / src["id"] / skill_name
+                stash_dst.parent.mkdir(parents=True, exist_ok=True)
+                if stash_dst.exists():
+                    shutil.rmtree(stash_dst)
+                shutil.move(str(item), str(stash_dst))
+                skill_stash_entries = [
+                    e for e in skill_stash_entries
+                    if e.get("original_path") != str(item)
+                ]
+                skill_stash_entries.append({
+                    "kind": "dir",
+                    "source_id": src["id"],
+                    "source_label": src["label"],
+                    "original_path": str(item),
+                    "stash_path": str(stash_dst),
+                })
+                actions.append(f"Stashed folder from {src['label']} (reversible)")
+
+        if skill_stash_entries:
+            stash[skill_name] = skill_stash_entries
+            write_stash_manifest(home, stash)
+
+        return {"ok": True, "skill": skill_name, "enabled": False, "actions": actions}
+
+    # Re-enabling
+    if skill_name in excludes:
+        excludes = [x for x in excludes if x != skill_name]
+        if excludes:
+            manifest["exclude"] = excludes
+        else:
+            manifest.pop("exclude", None)
+        write_antigravity_manifest(home, manifest)
+        actions.append("Removed from ~/.gemini/config/skills.json exclude list")
+
+    restored_any = False
+    entries = stash.pop(skill_name, [])
+    for entry in entries:
+        orig = Path(entry["original_path"])
+        orig.parent.mkdir(parents=True, exist_ok=True)
+        if orig.exists() or orig.is_symlink():
+            continue
+        if entry.get("kind") == "symlink":
+            target = entry.get("target", "")
+            if target:
+                try:
+                    os.symlink(target, orig, target_is_directory=True)
+                    restored_any = True
+                    actions.append(f"Restored symlink in {entry.get('source_label', orig.parent)}")
+                except OSError:
+                    target_path = Path(target)
+                    if target_path.exists() and target_path.is_dir():
+                        shutil.copytree(target_path, orig)
+                        restored_any = True
+                        actions.append(f"Restored copy in {entry.get('source_label', orig.parent)}")
+        elif entry.get("kind") == "dir":
+            stash_path = Path(entry.get("stash_path", ""))
+            if stash_path.exists():
+                shutil.move(str(stash_path), str(orig))
+                restored_any = True
+                actions.append(f"Restored folder to {entry.get('source_label', orig.parent)}")
+
+    if entries:
+        write_stash_manifest(home, stash)
+
+    if not actions and not restored_any:
+        actions.append("Already enabled for Antigravity IDE")
+
+    return {"ok": True, "skill": skill_name, "enabled": True, "actions": actions}
+
+
+def scan_antigravity_skills(home: Path, workspace_dir: Path | None = None) -> dict:
+    """Discover all skills visible to or disabled in Google Antigravity IDE."""
+    manifest_error = None
+    try:
+        manifest = read_antigravity_manifest(home)
+    except ValueError as exc:
+        manifest = {}
+        manifest_error = str(exc)
+
+    excludes = set(x for x in manifest.get("exclude", []) if isinstance(x, str))
+    stash = read_stash_manifest(home)
+    agents_skills_dir = home / ".agents" / "skills"
+
+    skills_map: dict[str, dict] = {}
+    scanned_paths = []
+
+    def ensure_record(folder_name: str):
+        if folder_name not in skills_map:
+            skills_map[folder_name] = {
+                "name": folder_name,
+                "display_name": folder_name,
+                "description": "",
+                "active_sources": [],
+                "stashed_sources": [],
+                "in_exclude_manifest": folder_name in excludes,
+                "has_direct_bypass_copy": False,
+                "approx_tokens": 0,
+            }
+        return skills_map[folder_name]
+
+    # 1. Scan active directories
+    seen_resolved_dirs = set()
+    for src in get_antigravity_sources(home, workspace_dir=workspace_dir):
+        p = src["path"]
+        exists = p.exists() and p.is_dir()
+        scanned_paths.append({
+            "id": src["id"],
+            "label": src["label"],
+            "path": str(p),
+            "exists": exists,
+            "workspace": bool(src.get("workspace")),
+        })
+        if not exists:
+            continue
+
+        is_symlink_to_agents = src.get("direct_ag") and is_same_resolved_dir(p, agents_skills_dir)
+        resolved_key = str(p.resolve())
+
+        for child in sorted(p.iterdir()):
+            if child.name.startswith("."):
+                continue
+            if not child.is_dir():
+                continue
+            md = child / "SKILL.md"
+            if not md.exists():
+                continue
+
+            rec = ensure_record(child.name)
+            label = src["label"] + (" (→ ~/.agents/skills)" if is_symlink_to_agents else "")
+            if label not in rec["active_sources"]:
+                rec["active_sources"].append(label)
+
+            if src.get("direct_ag") and not is_symlink_to_agents:
+                rec["has_direct_bypass_copy"] = True
+
+            if not rec["description"]:
+                text = md.read_text(encoding="utf-8", errors="ignore")
+                fm = parse_frontmatter(text)
+                rec["display_name"] = fm.get("name") or child.name
+                rec["description"] = fm.get("description", "")
+                rec["approx_tokens"] = estimate_skill_tokens(child, rec["display_name"], rec["description"])
+
+        seen_resolved_dirs.add(resolved_key)
+
+    # 2. Include stashed (disabled) skills so users can re-enable them even if they were Antigravity-only
+    for skill_name, entries in stash.items():
+        rec = ensure_record(skill_name)
+        for entry in entries:
+            lbl = entry.get("source_label") or str(Path(entry.get("original_path", "")).parent)
+            if lbl not in rec["stashed_sources"]:
+                rec["stashed_sources"].append(lbl)
+            if not rec["description"] and entry.get("kind") == "dir":
+                sp = Path(entry.get("stash_path", ""))
+                md = sp / "SKILL.md"
+                if md.exists():
+                    text = md.read_text(encoding="utf-8", errors="ignore")
+                    fm = parse_frontmatter(text)
+                    rec["display_name"] = fm.get("name") or skill_name
+                    rec["description"] = fm.get("description", "")
+                    rec["approx_tokens"] = estimate_skill_tokens(sp, rec["display_name"], rec["description"])
+
+    # 3. Include manifest-only excluded skills (e.g., manually added to skills.json)
+    for ex_name in sorted(excludes):
+        ensure_record(ex_name)
+
+    # Compute final status per skill
+    items = []
+    active_count = 0
+    disabled_count = 0
+    active_tokens = 0
+    for name, rec in skills_map.items():
+        # A skill is truly disabled only if:
+        # - It has no direct bypass copy in ~/.gemini/antigravity/skills etc., AND
+        # - Either it's in skills.json exclude OR it only exists in stash (no active sources)
+        if rec["has_direct_bypass_copy"]:
+            status = "active"
+            note = "Loaded directly from a ~/.gemini folder (click Disable to pause & exclude cleanly)." if rec["in_exclude_manifest"] else ""
+        elif rec["in_exclude_manifest"] or (not rec["active_sources"] and rec["stashed_sources"]):
+            status = "disabled"
+            note = ""
+        elif rec["active_sources"]:
+            status = "active"
+            note = ""
+        else:
+            status = "disabled"
+            note = ""
+
+        rec["status"] = status
+        rec["note"] = note
+        if status == "active":
+            active_count += 1
+            active_tokens += rec["approx_tokens"]
+        else:
+            disabled_count += 1
+        items.append(rec)
+
+    items.sort(key=lambda x: (0 if x["status"] == "active" else 1, x["name"].lower()))
+
+    manifest_path = get_antigravity_manifest_path(home)
+    return {
+        "ok": True,
+        "manifest_path": str(manifest_path),
+        "manifest_exists": manifest_path.exists(),
+        "manifest_error": manifest_error,
+        "exclude_list": sorted(excludes),
+        "scanned_paths": scanned_paths,
+        "summary": {
+            "total": len(items),
+            "active": active_count,
+            "disabled": disabled_count,
+            "approx_active_tokens": active_tokens,
+        },
+        "skills": items,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Skill ZIP Parsing, Install & Uninstall
+# ---------------------------------------------------------------------------
 
 def parse_frontmatter(md_text: str):
     match = re.match(r"^\s*---\s*\r?\n(.*?)\r?\n---", md_text, re.DOTALL)
@@ -311,7 +762,7 @@ def link_or_copy(src: Path, dst: Path) -> str:
         return "copied"
 
 
-def install_skill(zip_bytes: bytes, selected_ids: list):
+def install_skill(zip_bytes: bytes, selected_ids: list, ignore_antigravity: bool = False):
     home = get_home()
     parsed = validate_and_inspect_zip(zip_bytes)
     skill_name = parsed["name"]
@@ -346,6 +797,11 @@ def install_skill(zip_bytes: bytes, selected_ids: list):
             out_zf.writestr(info, entry["data"])
 
     selected_set = set(selected_ids)
+    if ignore_antigravity:
+        # Prevent Antigravity from picking it up via direct ~/.gemini paths
+        selected_set.discard("antigravity")
+        selected_set.discard("gemini")
+
     results = []
     for plat in get_platforms(home):
         pid = plat["id"]
@@ -357,6 +813,18 @@ def install_skill(zip_bytes: bytes, selected_ids: list):
                 "status": "installed",
                 "detail": f"Master folder saved to {master_dir} ({plat['reload_hint']})",
                 "invoke": plat["invoke"].replace("skill-name", skill_name),
+            })
+            continue
+
+        if pid == "antigravity" and ignore_antigravity:
+            set_antigravity_skill_state(home, skill_name, enabled=False)
+            results.append({
+                "id": pid,
+                "name": plat["short"],
+                "full_name": plat["name"],
+                "status": "ignored",
+                "detail": "Ignored in Google Antigravity IDE (added to ~/.gemini/config/skills.json exclude list; skipped ~/.gemini paths).",
+                "invoke": "Excluded",
             })
             continue
 
@@ -374,6 +842,20 @@ def install_skill(zip_bytes: bytes, selected_ids: list):
             })
             continue
 
+        if pid == "antigravity":
+            # Ensure not left excluded if user explicitly opted to install for Antigravity
+            set_antigravity_skill_state(home, skill_name, enabled=True)
+            if is_same_resolved_dir(plat["skills_dir"], agents_skills_dir):
+                results.append({
+                    "id": pid,
+                    "name": plat["short"],
+                    "full_name": plat["name"],
+                    "status": "linked",
+                    "detail": f"Auto-synced via ~/.gemini/config/skills -> ~/.agents/skills ({plat['reload_hint']})",
+                    "invoke": f"/{skill_name}",
+                })
+                continue
+
         target_dir = plat["skills_dir"] / skill_name
         mode_used = link_or_copy(master_dir, target_dir)
         results.append({
@@ -387,6 +869,7 @@ def install_skill(zip_bytes: bytes, selected_ids: list):
 
     return {
         "ok": True,
+        "ignored_in_antigravity": bool(ignore_antigravity),
         "skill": {
             "name": skill_name,
             "description": parsed["description"],
@@ -405,7 +888,10 @@ def uninstall_skill(skill_name: str):
         raise ValueError("Invalid skill name.")
     home = get_home()
     removed = []
+    agents_skills_dir = home / ".agents" / "skills"
     for plat in get_platforms(home):
+        if plat["id"] != "agents" and is_same_resolved_dir(plat["skills_dir"], agents_skills_dir):
+            continue
         target = plat["skills_dir"] / skill_name
         if target.is_symlink() or target.is_file():
             target.unlink()
@@ -413,6 +899,36 @@ def uninstall_skill(skill_name: str):
         elif target.is_dir():
             shutil.rmtree(target)
             removed.append(plat["short"])
+
+    # Also clean extra Antigravity paths & exclude entry
+    for extra in [
+        home / ".gemini" / "antigravity" / "skills" / skill_name,
+        home / ".gemini" / "antigravity-cli" / "skills" / skill_name,
+    ]:
+        if extra.is_symlink() or extra.is_file():
+            extra.unlink()
+        elif extra.is_dir():
+            shutil.rmtree(extra)
+
+    # Clean stash & exclude entry if present
+    stash = read_stash_manifest(home)
+    if skill_name in stash:
+        for entry in stash.pop(skill_name, []):
+            sp = Path(entry.get("stash_path", ""))
+            if sp.exists() and sp.is_dir():
+                shutil.rmtree(sp)
+        write_stash_manifest(home, stash)
+
+    try:
+        manifest = read_antigravity_manifest(home)
+        if skill_name in manifest.get("exclude", []):
+            manifest["exclude"] = [x for x in manifest["exclude"] if x != skill_name]
+            if not manifest["exclude"]:
+                manifest.pop("exclude", None)
+            write_antigravity_manifest(home, manifest)
+    except ValueError:
+        pass
+
     clean_zip = home / ".agents" / "skills" / ".cloud-zips" / f"{skill_name}.zip"
     if clean_zip.exists():
         clean_zip.unlink()
@@ -444,7 +960,12 @@ def list_installed_skills():
 def reveal_in_file_manager(path_str: str):
     p = Path(path_str).expanduser().resolve()
     if not p.exists():
-        return False, "File or folder not found."
+        # If skills.json doesn't exist yet, create an empty valid one when asked to open it
+        home = get_home()
+        if p == get_antigravity_manifest_path(home):
+            write_antigravity_manifest(home, {"exclude": []})
+        else:
+            return False, "File or folder not found."
     sys_name = platform.system()
     try:
         if sys_name == "Darwin":
@@ -489,7 +1010,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     padding: 26px 18px 64px;
     min-height: 100vh;
   }
-  .wrap { max-width: 860px; margin: 0 auto; }
+  .wrap { max-width: 880px; margin: 0 auto; }
   header {
     display: flex; justify-content: space-between; align-items: center;
     gap: 14px; margin-bottom: 22px; flex-wrap: wrap;
@@ -512,11 +1033,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 18px; padding: 22px 24px; margin-bottom: 18px;
   }
+  .card.ag-card {
+    border-color: rgba(56,189,248,0.28);
+  }
   .step {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 11px; font-weight: 800; letter-spacing: 0.06em;
     text-transform: uppercase; color: var(--mint); margin-bottom: 6px;
   }
+  .step.blue { color: var(--blue); }
   h2 { font-size: 17px; margin-bottom: 10px; }
   .hint { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
 
@@ -531,9 +1056,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .dropzone span { font-size: 12.5px; color: var(--muted); }
   input[type="file"] { display: none; }
 
-  .sample-row {
-    margin-top: 10px; display: flex; justify-content: flex-end;
-  }
+  .sample-row { margin-top: 10px; display: flex; justify-content: flex-end; }
   .link-btn {
     background: none; border: none; color: var(--blue); font-size: 12.5px;
     cursor: pointer; text-decoration: underline; padding: 2px 4px;
@@ -552,6 +1075,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: rgba(255,255,255,0.08); color: var(--muted);
   }
   .pill.green { background: rgba(24,224,164,0.16); color: var(--mint); font-weight: 700; }
+  .pill.amber { background: rgba(245,158,11,0.16); color: #fcd34d; font-weight: 700; }
+  .pill.blue { background: rgba(56,189,248,0.16); color: #7dd3fc; font-weight: 700; }
 
   .plat-grid {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
@@ -561,11 +1086,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
     display: flex; align-items: flex-start; gap: 10px;
     background: var(--surface-2); border: 1px solid var(--border);
     border-radius: 12px; padding: 11px 13px; cursor: pointer;
+    transition: opacity 0.15s ease, border-color 0.15s ease;
   }
   .plat:hover { border-color: rgba(255,255,255,0.22); }
+  .plat.muted-locked { opacity: 0.48; cursor: not-allowed; }
   .plat input { margin-top: 3px; accent-color: var(--mint); width: 17px; height: 17px; cursor: pointer; }
   .plat-title { font-size: 13.5px; font-weight: 700; }
   .plat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+  .ag-ignore-box {
+    display: flex; align-items: flex-start; gap: 12px;
+    margin-top: 14px; padding: 13px 15px; border-radius: 12px;
+    background: rgba(245,158,11,0.08);
+    border: 1px solid rgba(245,158,11,0.34);
+    cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .ag-ignore-box:hover { background: rgba(245,158,11,0.13); border-color: rgba(245,158,11,0.52); }
+  .ag-ignore-box input { margin-top: 3px; accent-color: var(--amber); width: 18px; height: 18px; flex-shrink: 0; cursor: pointer; }
+  .ag-ignore-title { font-size: 13.5px; font-weight: 800; color: #fde68a; }
 
   .btn-big {
     width: 100%; margin-top: 16px; padding: 15px 18px;
@@ -590,18 +1128,63 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: rgba(24,224,164,0.14); color: var(--mint);
     padding: 3px 8px; border-radius: 6px; font-size: 12px;
   }
+  .code-cmd.ignored { background: rgba(245,158,11,0.16); color: #fcd34d; }
 
-  .toolbar { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 14px; }
+  .toolbar { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
   .btn-act {
     background: rgba(255,255,255,0.07); border: 1px solid var(--border);
-    color: var(--text); padding: 9px 13px; border-radius: 10px;
-    font-size: 12.5px; font-weight: 700; cursor: pointer; text-decoration: none;
+    color: var(--text); padding: 8px 12px; border-radius: 10px;
+    font-size: 12.3px; font-weight: 700; cursor: pointer; text-decoration: none;
     display: inline-flex; align-items: center; gap: 6px;
   }
   .btn-act:hover { background: rgba(255,255,255,0.14); }
   .btn-act.primary { border-color: rgba(24,224,164,0.5); color: var(--mint); background: rgba(24,224,164,0.08); }
+  .btn-act.warn { border-color: rgba(245,158,11,0.45); color: #fcd34d; background: rgba(245,158,11,0.08); }
+  .btn-act.active-tab { border-color: var(--blue); color: #7dd3fc; background: rgba(56,189,248,0.14); }
   .btn-act:disabled { opacity: 0.4; cursor: not-allowed; }
   .btn-act.danger { color: #fca5a5; border-color: rgba(248,113,113,0.35); }
+
+  .ag-head-row {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+  }
+  .ag-stats { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+  .ag-search {
+    flex: 1 1 210px; min-width: 180px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text); padding: 8px 12px; border-radius: 10px; font-size: 12.8px;
+  }
+  .ag-search:focus { outline: none; border-color: var(--blue); }
+
+  .ws-row {
+    display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+    background: rgba(255,255,255,0.025); border: 1px solid var(--border);
+    padding: 9px 11px; border-radius: 11px; align-items: center;
+  }
+  .ws-input {
+    flex: 1 1 260px; background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text); padding: 7px 10px; border-radius: 8px; font-size: 12.2px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .ws-input:focus { outline: none; border-color: var(--blue); }
+
+  .ag-list { display: flex; flex-direction: column; gap: 8px; max-height: 430px; overflow-y: auto; padding-right: 2px; }
+  .ag-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 11px 13px; border-radius: 11px;
+  }
+  .ag-row.is-disabled { opacity: 0.78; border-style: dashed; }
+  .ag-row-main { flex: 1 1 320px; min-width: 0; }
+  .ag-row-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .ag-skill-name { font-size: 13.8px; font-weight: 800; color: var(--text); }
+  .ag-desc { font-size: 12px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 560px; }
+  .ag-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+  .ag-empty {
+    text-align: center; padding: 22px 14px; font-size: 13px; color: var(--muted);
+    background: rgba(255,255,255,0.02); border-radius: 11px; border: 1px dashed var(--border);
+  }
+  .ag-footnote { font-size: 11.8px; color: var(--muted); margin-top: 11px; }
 
   .cloud-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
   .cloud-card {
@@ -644,7 +1227,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div class="icon">⚡</div>
       <div>
         <h1>Easy AI Skill Installer</h1>
-        <div class="sub">Install any <code>SKILL.md</code> .zip package across Hermes, Claude, Codex, Gemini, Grok &amp; Cursor — zero Terminal required.</div>
+        <div class="sub">Install any <code>SKILL.md</code> .zip across Hermes, Claude, Antigravity IDE, Codex, Gemini, Grok &amp; Cursor.</div>
       </div>
     </div>
     <button class="btn-close" id="btn-quit" type="button">Close Installer</button>
@@ -676,8 +1259,53 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <h2>Install Automatically into Hermes &amp; Local AI Apps</h2>
     <p class="hint">Detected AI apps on your computer are marked <strong>Found</strong>. Clicking install saves one master copy to <code>~/.agents/skills/</code> and links every checked app so updates stay in sync.</p>
     <div class="plat-grid" id="plat-grid"></div>
+
+    <label class="ag-ignore-box" for="chk-ignore-antigravity">
+      <input type="checkbox" id="chk-ignore-antigravity" />
+      <div>
+        <div class="ag-ignore-title">Ignore this skill in Google Antigravity IDE</div>
+        <div class="plat-sub">
+          Adds this skill to <code>~/.gemini/config/skills.json</code> (<code>exclude</code>) and skips Antigravity &amp; <code>~/.gemini/skills</code> folders so Antigravity IDE won't load it or spend context tokens on it. Gemini CLI still loads it automatically from <code>~/.agents/skills</code>, and Hermes, Claude, Codex, Grok &amp; Cursor install normally.
+        </div>
+      </div>
+    </label>
+
     <button class="btn-big" id="btn-install" type="button" disabled>Drop a Skill .zip Above to Install</button>
     <div class="banner" id="banner"></div>
+  </section>
+
+  <section class="card ag-card" id="ag-section">
+    <div class="ag-head-row">
+      <div>
+        <div class="step blue">Google Antigravity IDE Manager</div>
+        <h2>Skills Currently Used in Google Antigravity IDE</h2>
+      </div>
+      <div class="ag-stats" id="ag-stats"></div>
+    </div>
+    <p class="hint">
+      Scans all Google Antigravity global skill folders (<code>~/.gemini/config/skills</code>, <code>~/.gemini/antigravity/skills</code>, <code>~/.gemini/antigravity-cli/skills</code>, <code>~/.gemini/skills</code>, and <code>~/.agents/skills</code>) plus <code>~/.gemini/config/skills.json</code>. Disable unwanted skills here without deleting them from Hermes, Claude, or Codex.
+    </p>
+
+    <div class="toolbar">
+      <input class="ag-search" id="ag-search" type="search" placeholder="Filter skills (e.g. remotion, reanimate)..." />
+      <button class="btn-act active-tab" type="button" data-ag-filter="all">All</button>
+      <button class="btn-act" type="button" data-ag-filter="active">Active</button>
+      <button class="btn-act" type="button" data-ag-filter="disabled">Disabled</button>
+      <button class="btn-act warn" id="btn-ag-disable-shown" type="button" disabled>Disable Shown</button>
+      <button class="btn-act" id="btn-ag-refresh" type="button">↻ Refresh</button>
+      <button class="btn-act" id="btn-ag-open-manifest" type="button">Open skills.json</button>
+    </div>
+
+    <div class="ws-row">
+      <input class="ws-input" id="ag-workspace-input" type="text" placeholder="Optional: paste a project folder path to also inspect workspace .agents/skills" />
+      <button class="btn-act" id="btn-ag-scan-ws" type="button">Scan Project</button>
+    </div>
+
+    <div class="banner err" id="ag-error"></div>
+    <div class="ag-list" id="ag-list"></div>
+    <div class="ag-footnote">
+      After disabling or re-enabling skills, fully restart <strong>Google Antigravity IDE</strong> (or run <code>/skills reload</code> in Antigravity CLI) and check <strong>Settings → Antigravity Settings</strong> to confirm the updated token usage.
+    </div>
   </section>
 
   <section class="card">
@@ -694,7 +1322,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   <section class="card" id="installed-card" style="display:none;">
     <div class="step">Installed Skills</div>
-    <h2>Manage Skills on This Computer</h2>
+    <h2>Manage Shared Skills on This Computer</h2>
     <div class="installed-list" id="installed-list"></div>
   </section>
 </div>
@@ -709,6 +1337,10 @@ let lastCleanZip = "";
 let lastMasterDir = "";
 let cloudAppsData = [];
 
+let agData = null;
+let agFilterMode = "all";
+let agManifestPath = "";
+
 const dropzone = document.getElementById("dropzone");
 const fileInput = document.getElementById("file-input");
 const sampleRow = document.getElementById("sample-row");
@@ -719,6 +1351,7 @@ const skillSourceEl = document.getElementById("skill-source");
 const skillDescEl = document.getElementById("skill-desc");
 const skillFilesEl = document.getElementById("skill-files");
 const platGrid = document.getElementById("plat-grid");
+const chkIgnoreAg = document.getElementById("chk-ignore-antigravity");
 const cloudGrid = document.getElementById("cloud-grid");
 const btnInstall = document.getElementById("btn-install");
 const banner = document.getElementById("banner");
@@ -729,11 +1362,29 @@ const installedCard = document.getElementById("installed-card");
 const installedList = document.getElementById("installed-list");
 const toastEl = document.getElementById("toast");
 
+const agStats = document.getElementById("ag-stats");
+const agSearch = document.getElementById("ag-search");
+const agList = document.getElementById("ag-list");
+const agError = document.getElementById("ag-error");
+const agWsInput = document.getElementById("ag-workspace-input");
+const btnAgDisableShown = document.getElementById("btn-ag-disable-shown");
+const btnAgRefresh = document.getElementById("btn-ag-refresh");
+const btnAgOpenManifest = document.getElementById("btn-ag-open-manifest");
+const btnAgScanWs = document.getElementById("btn-ag-scan-ws");
+
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.style.display = "block";
   clearTimeout(window.__toastTimer);
-  window.__toastTimer = setTimeout(() => { toastEl.style.display = "none"; }, 2600);
+  window.__toastTimer = setTimeout(() => { toastEl.style.display = "none"; }, 2800);
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 async function api(path, body = null) {
@@ -747,6 +1398,180 @@ async function api(path, body = null) {
   if (!res.ok || data.error) throw new Error(data.error || "Something went wrong");
   return data;
 }
+
+function syncIgnoreAntigravityCheckboxes() {
+  const ignored = chkIgnoreAg.checked;
+  ["antigravity", "gemini"].forEach(id => {
+    const inp = platGrid.querySelector(`input[value="${id}"]`);
+    if (!inp) return;
+    const label = inp.closest(".plat");
+    if (ignored) {
+      inp.dataset.prevChecked = inp.checked ? "1" : "0";
+      inp.checked = false;
+      inp.disabled = true;
+      if (label) label.classList.add("muted-locked");
+    } else {
+      inp.disabled = false;
+      if (inp.dataset.prevChecked !== undefined) {
+        inp.checked = inp.dataset.prevChecked === "1";
+      }
+      if (label) label.classList.remove("muted-locked");
+    }
+  });
+}
+
+chkIgnoreAg.addEventListener("change", syncIgnoreAntigravityCheckboxes);
+
+function getFilteredAgSkills() {
+  if (!agData || !agData.skills) return [];
+  const q = (agSearch.value || "").trim().toLowerCase();
+  return agData.skills.filter(s => {
+    if (agFilterMode === "active" && s.status !== "active") return false;
+    if (agFilterMode === "disabled" && s.status !== "disabled") return false;
+    if (q) {
+      const hay = `${s.name} ${s.display_name} ${s.description} ${(s.active_sources || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderAntigravitySection() {
+  if (!agData) return;
+  agManifestPath = agData.manifest_path || "";
+
+  if (agData.manifest_error) {
+    agError.style.display = "block";
+    agError.textContent = agData.manifest_error;
+  } else {
+    agError.style.display = "none";
+  }
+
+  const s = agData.summary || { active: 0, disabled: 0, approx_active_tokens: 0 };
+  agStats.innerHTML = `
+    <span class="pill green">${s.active} Active</span>
+    <span class="pill amber">${s.disabled} Disabled</span>
+    <span class="pill blue">~${s.approx_active_tokens.toLocaleString()} est. tokens</span>
+  `;
+
+  const filtered = getFilteredAgSkills();
+  const activeFiltered = filtered.filter(x => x.status === "active");
+  btnAgDisableShown.disabled = activeFiltered.length === 0;
+  btnAgDisableShown.textContent = activeFiltered.length > 0
+    ? `Disable Shown (${activeFiltered.length})`
+    : "Disable Shown";
+
+  if (!filtered.length) {
+    agList.innerHTML = `<div class="ag-empty">No matching skills found in Google Antigravity IDE folders.</div>`;
+    return;
+  }
+
+  agList.innerHTML = "";
+  filtered.forEach(item => {
+    const isActive = item.status === "active";
+    const row = document.createElement("div");
+    row.className = "ag-row" + (isActive ? "" : " is-disabled");
+
+    const sourceChips = [];
+    (item.active_sources || []).forEach(src => {
+      sourceChips.push(`<span class="pill">${escapeHtml(src)}</span>`);
+    });
+    (item.stashed_sources || []).forEach(src => {
+      sourceChips.push(`<span class="pill amber">Paused from ${escapeHtml(src)}</span>`);
+    });
+    if (item.in_exclude_manifest) {
+      sourceChips.push(`<span class="pill amber">skills.json exclude</span>`);
+    }
+
+    const tokPill = item.approx_tokens ? `<span class="pill">~${item.approx_tokens} tok</span>` : "";
+    const statusPill = isActive
+      ? `<span class="pill green">Active</span>`
+      : `<span class="pill amber">Disabled</span>`;
+
+    row.innerHTML = `
+      <div class="ag-row-main">
+        <div class="ag-row-top">
+          <span class="ag-skill-name">/${escapeHtml(item.name)}</span>
+          ${statusPill}
+          ${tokPill}
+        </div>
+        ${item.description ? `<div class="ag-desc" title="${escapeHtml(item.description)}">${escapeHtml(item.description)}</div>` : ""}
+        ${item.note ? `<div class="plat-sub" style="color:#fcd34d;">${escapeHtml(item.note)}</div>` : ""}
+        <div class="ag-chips">${sourceChips.join("")}</div>
+      </div>
+      <div>
+        <button class="btn-act ${isActive ? "warn" : "primary"}" type="button" data-toggle="${escapeHtml(item.name)}" data-enable="${isActive ? "0" : "1"}">
+          ${isActive ? "Disable in Antigravity" : "Enable in Antigravity"}
+        </button>
+      </div>
+    `;
+
+    row.querySelector("[data-toggle]").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const skillName = btn.dataset.toggle;
+      const enableFlag = btn.dataset.enable === "1";
+      btn.disabled = true;
+      try {
+        await api("/api/antigravity/toggle", { name: skillName, enabled: enableFlag });
+        toast(enableFlag ? `Enabled /${skillName} in Antigravity` : `Disabled /${skillName} in Antigravity`);
+        await refreshAntigravity();
+      } catch (err) {
+        toast("Error: " + err.message);
+        btn.disabled = false;
+      }
+    });
+
+    agList.appendChild(row);
+  });
+}
+
+async function refreshAntigravity() {
+  const ws = (agWsInput.value || "").trim();
+  const qs = ws ? `?workspace=${encodeURIComponent(ws)}` : "";
+  try {
+    agData = await api(`/api/antigravity/skills${qs}`);
+    renderAntigravitySection();
+  } catch (err) {
+    agError.style.display = "block";
+    agError.textContent = err.message;
+  }
+}
+
+document.querySelectorAll("[data-ag-filter]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    agFilterMode = btn.dataset.agFilter;
+    document.querySelectorAll("[data-ag-filter]").forEach(b => b.classList.remove("active-tab"));
+    btn.classList.add("active-tab");
+    renderAntigravitySection();
+  });
+});
+
+agSearch.addEventListener("input", renderAntigravitySection);
+btnAgRefresh.addEventListener("click", () => refreshAntigravity().then(() => toast("Refreshed Antigravity skills")));
+btnAgScanWs.addEventListener("click", () => refreshAntigravity().then(() => toast("Scanned workspace & global Antigravity folders")));
+btnAgOpenManifest.addEventListener("click", () => {
+  if (agManifestPath) {
+    api("/api/reveal", { path: agManifestPath }).then(() => toast("Opened skills.json location")).catch(e => toast(e.message));
+  }
+});
+
+btnAgDisableShown.addEventListener("click", async () => {
+  const activeFiltered = getFilteredAgSkills().filter(x => x.status === "active");
+  if (!activeFiltered.length) return;
+  const names = activeFiltered.map(x => x.name);
+  if (!confirm(`Disable ${names.length} skill(s) in Google Antigravity IDE?\n\n${names.join(", ")}\n\nThey will remain available in Hermes, Claude, Codex, and other apps.`)) {
+    return;
+  }
+  btnAgDisableShown.disabled = true;
+  try {
+    await api("/api/antigravity/bulk-toggle", { names, enabled: false });
+    toast(`Disabled ${names.length} skill(s) in Antigravity IDE`);
+    await refreshAntigravity();
+  } catch (err) {
+    toast("Error: " + err.message);
+    btnAgDisableShown.disabled = false;
+  }
+});
 
 function renderCloudCards(skillSlug) {
   const slug = skillSlug || "my-skill";
@@ -819,7 +1644,7 @@ function renderInstalled(items) {
     const row = document.createElement("div");
     row.className = "inst-row";
     row.innerHTML = `
-      <div><strong>/${item.name}</strong><div class="plat-sub">${item.path}</div></div>
+      <div><strong>/${escapeHtml(item.name)}</strong><div class="plat-sub">${escapeHtml(item.path)}</div></div>
       <div style="display:flex;gap:7px;flex-wrap:wrap;">
         <button class="btn-act" data-act="zip">Show ZIP</button>
         <button class="btn-act" data-act="copy">Copy Instructions</button>
@@ -839,6 +1664,7 @@ function renderInstalled(items) {
       toast(`Removed /${item.name}`);
       const st = await api("/api/status");
       renderInstalled(st.installed);
+      await refreshAntigravity();
     });
     installedList.appendChild(row);
   });
@@ -867,6 +1693,7 @@ async function boot() {
 
   renderCloudCards(currentSkillName);
   renderInstalled(data.installed);
+  await refreshAntigravity();
 
   if (data.installed && data.installed.length) {
     lastCleanZip = data.installed[0].zip;
@@ -934,8 +1761,9 @@ btnInstall.addEventListener("click", async () => {
   btnInstall.disabled = true;
   banner.className = "banner";
   const selected = Array.from(platGrid.querySelectorAll("input:checked")).map(i => i.value);
+  const ignoreAg = chkIgnoreAg.checked;
   try {
-    const payload = { platforms: selected };
+    const payload = { platforms: selected, ignore_antigravity: ignoreAg };
     if (currentZipB64 === "__PRELOADED__") payload.use_preloaded = true;
     else if (currentZipB64 === "__SAMPLE__") payload.use_sample = true;
     else payload.zip_base64 = currentZipB64;
@@ -948,19 +1776,22 @@ btnInstall.addEventListener("click", async () => {
     btnShowFolder.disabled = false;
     btnCopyMd.disabled = !currentSkillMd;
 
-    const listHtml = res.results.map(r =>
-      `<li><span><strong>✓ ${r.full_name}</strong><div class="plat-sub">${r.detail}</div></span><span class="code-cmd">${r.invoke}</span></li>`
-    ).join("");
+    const listHtml = res.results.map(r => {
+      const cls = r.status === "ignored" ? "code-cmd ignored" : "code-cmd";
+      const icon = r.status === "ignored" ? "⊘" : "✓";
+      return `<li><span><strong>${icon} ${escapeHtml(r.full_name)}</strong><div class="plat-sub">${escapeHtml(r.detail)}</div></span><span class="${cls}">${escapeHtml(r.invoke)}</span></li>`;
+    }).join("");
 
     banner.className = "banner ok";
     banner.innerHTML = `
-      <strong>All done! "/${res.skill.name}" is installed locally!</strong>
-      <div class="plat-sub" style="margin-top:3px;">Open a fresh chat (or run the reload command shown below) in your local AI apps. For cloud web apps, use Step 3 below.</div>
+      <strong>All done! "/${escapeHtml(res.skill.name)}" is installed locally!</strong>
+      <div class="plat-sub" style="margin-top:3px;">${res.ignored_in_antigravity ? "Excluded from Google Antigravity IDE and installed for your other selected apps." : "Open a fresh chat (or run the reload command shown below) in your local AI apps."}</div>
       <ul class="res-list">${listHtml}</ul>
     `;
     toast(`Installed /${res.skill.name} locally!`);
     const st = await api("/api/status");
     renderInstalled(st.installed);
+    await refreshAntigravity();
   } catch (err) {
     banner.className = "banner err";
     banner.textContent = "Install failed: " + err.message;
@@ -1010,7 +1841,10 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+
+        if path in ("/", "/index.html"):
             body = INDEX_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -1019,7 +1853,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        if self.path == "/api/status":
+        if path == "/api/status":
             home = get_home()
             plats = [
                 {
@@ -1028,7 +1862,7 @@ class Handler(BaseHTTPRequestHandler):
                     "short": p["short"],
                     "master": p["master"],
                     "default_checked": p["default_checked"],
-                    "detected": p["detect_dir"].exists(),
+                    "detected": p["detected_override"] if p["detected_override"] is not None else p["detect_dir"].exists(),
                 }
                 for p in get_platforms(home)
             ]
@@ -1055,6 +1889,16 @@ class Handler(BaseHTTPRequestHandler):
                 "has_sample": find_sample_zip() is not None,
                 "installed": list_installed_skills(),
             })
+            return
+
+        if path == "/api/antigravity/skills":
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            ws_raw = (qs.get("workspace") or [""])[0].strip()
+            ws_dir = Path(ws_raw) if ws_raw else None
+            if ws_dir and not ws_dir.expanduser().exists():
+                self.send_json({"error": f"Workspace folder not found: {ws_raw}"}, status=400)
+                return
+            self.send_json(scan_antigravity_skills(get_home(), workspace_dir=ws_dir))
             return
 
         self.send_json({"error": "Not found"}, status=404)
@@ -1118,7 +1962,36 @@ class Handler(BaseHTTPRequestHandler):
                     raw = sample.read_bytes()
                 else:
                     raw = base64.b64decode(body.get("zip_base64", ""))
-                self.send_json(install_skill(raw, body.get("platforms", [])))
+                self.send_json(install_skill(
+                    raw,
+                    body.get("platforms", []),
+                    ignore_antigravity=bool(body.get("ignore_antigravity", False)),
+                ))
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/antigravity/toggle":
+            try:
+                res = set_antigravity_skill_state(
+                    get_home(),
+                    body.get("name", ""),
+                    enabled=bool(body.get("enabled", False)),
+                )
+                self.send_json(res)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/antigravity/bulk-toggle":
+            try:
+                names = body.get("names", [])
+                enabled = bool(body.get("enabled", False))
+                if not isinstance(names, list) or not names:
+                    raise ValueError("Provide a non-empty list of skill names.")
+                home = get_home()
+                results = [set_antigravity_skill_state(home, n, enabled=enabled) for n in names]
+                self.send_json({"ok": True, "count": len(results), "results": results})
             except Exception as exc:
                 self.send_json({"error": str(exc)}, status=400)
             return
