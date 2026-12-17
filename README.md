@@ -1,20 +1,62 @@
-# ⚡ Easy AI Skill Installer (macOS & Windows)
+# Easy AI Skill Installer (v1.3 — macOS, Windows & Linux)
 
 ![Easy AI Skill Installer Social Preview](./assets/social-preview.png)
 
 [![Open Standard](https://img.shields.io/badge/Standard-Agent%20Skills%20(SKILL.md)-18e0a4?style=flat-square)](https://agentskills.io)
-[![Platforms](https://img.shields.io/badge/AI%20Apps-Claude%20%7C%20ChatGPT%20%7C%20Hermes%20AI%20%7C%20Gemini%20%7C%20Grok%20%7C%20Antigravity-0ea5e9?style=flat-square)](#ai-platform-skill-windows-v12)
+[![Platforms](https://img.shields.io/badge/AI%20Apps-Claude%20%7C%20ChatGPT%20%7C%20Hermes%20AI%20%7C%20Gemini%20%7C%20Grok%20%7C%20Antigravity-0ea5e9?style=flat-square)](#ai-platform-skill-windows)
 [![OS](https://img.shields.io/badge/OS-macOS%20%7C%20Windows%20%7C%20Linux-6366f1?style=flat-square)](#supported-operating-systems)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Zero%20External%20Packages-10b981?style=flat-square)](#security--privacy)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](./LICENSE)
 
-**Easy AI Skill Installer (v1.2)** is a zero-dependency visual installer and skill manager for **macOS, Windows, and Linux**. Install any open-standard **Agent Skill (`SKILL.md`) `.zip` package** in one click, and **view, enable, or disable skills individually** inside dedicated windows for **Claude**, **ChatGPT**, **Hermes AI**, **Gemini**, **Grok**, and **Google Antigravity IDE**.
+**Easy AI Skill Installer (v1.3)** is a zero-dependency visual installer and skill manager for **macOS, Windows, and Linux**, featuring the custom **Magic Unbox** icon across macOS (`/Applications` & Dock), Windows (`.ico` shortcut), Linux (`.png`/`.desktop`), and the browser GUI/favicon.
+
+Install any open-standard **Agent Skill (`SKILL.md`) `.zip` package** in one click, and **view, enable, or disable skills individually** inside dedicated windows for **Claude**, **ChatGPT**, **Hermes AI**, **Gemini**, **Grok**, and **Google Antigravity IDE**.
 
 ---
 
-## AI Platform Skill Windows (v1.2)
+## Install into macOS `/Applications` & Launch From Your Dock
 
-Easy AI Skill Installer includes **5 dedicated, isolated platform windows** — each with live search, `All / On / Off` filters, per-skill Enable/Disable switches, **Enable All / Disable All**, and an **⤢ Expand** pop-out window:
+See also: [MACOS-APPLICATIONS-INSTALL.txt](./MACOS-APPLICATIONS-INSTALL.txt)
+
+### Option A — One-Command Install + Auto-Pin to Dock (Zero Developer Warning)
+
+Unzip the project, open Terminal inside the `Easy-AI-Skill-Installer` folder, and run:
+
+```bash
+bash ./scripts/install_mac_app.sh --add-to-dock
+```
+
+What this does automatically:
+1. Copies the self-contained **`AI Skill Installer.app`** (with multi-res Retina Magic Unbox `AppIcon.icns`) into `/Applications/AI Skill Installer.app`.
+2. Clears macOS's browser quarantine flag (`xattr -cr`) and applies a local ad-hoc signature (`codesign --force --deep --sign -`) so macOS never shows the "unidentified developer" prompt again.
+3. Pins **AI Skill Installer** directly to your **macOS Dock** and launches it immediately. *(Omit `--add-to-dock` if you prefer to drag it to the Dock manually.)*
+
+### Option B — Manual Drag & Drop to `/Applications` and Dock
+
+1. Open `macos/` and drag **`AI Skill Installer.app`** straight into **`/Applications`** (the `.app` is 100% self-contained).
+2. Drag **`AI Skill Installer.app`** from `/Applications` onto your **Dock**.
+3. Clicking the Magic Unbox Dock icon launches the GUI—and if the local server is already running, clicking the Dock icon re-opens the browser tab cleanly without starting duplicate servers.
+
+---
+
+## Windows & Linux Quick Start
+
+### Windows
+1. Extract **`releases/Easy-AI-Skill-Installer-Windows.zip`** (or open `windows/`).
+2. Double-click **`AI Skill Installer.vbs`** (zero command window; includes a zero-Python PowerShell fallback).
+3. *(Optional)* Double-click **`Create-Desktop-Shortcut.vbs`** to create a Desktop shortcut with the Magic Unbox `.ico` icon (right-click to **Pin to Taskbar** or **Start**).
+
+### Linux / WSL2
+```bash
+python3 app/installer_server.py
+```
+Icon assets for Linux launchers are included in `assets/icons/magic-unbox-icon.svg`, `assets/icons/magic-unbox-icon-512.png`, and `linux/easy-ai-skill-installer.desktop`.
+
+---
+
+## AI Platform Skill Windows
+
+Each of the 5 major AI platforms has its own isolated management window (with search, `All / On / Off` filters, per-skill Enable/Disable switches, **Enable All / Disable All**, and **⤢ Expand**):
 
 | Platform Window | Scanned Directories | Non-Destructive Disable Mechanism |
 | :--- | :--- | :--- |
@@ -24,58 +66,22 @@ Easy AI Skill Installer includes **5 dedicated, isolated platform windows** — 
 | **Gemini** | `~/.gemini/skills/` + `~/.agents/skills/` | Updates `skills.disabled` in `~/.gemini/settings.json` + pauses direct `~/.gemini/skills/` entries |
 | **Grok** | `~/.grok/skills/` | Pauses symlink/folder in `~/.grok/.disabled-skills/` + updates `~/.grok/skills-disabled.json` |
 
-Disabling a skill in one platform window **never deletes your master copy in `~/.agents/skills/`** and **never disables it in the other platforms**.
-
 ---
 
 ## Google Antigravity IDE Controls
 
 - **Ignore on Install (Step 2 Checkbox):** Check **"Ignore this skill in Google Antigravity IDE"** before clicking Install to add the skill to `~/.gemini/config/skills.json` (`exclude`) and skip Antigravity/Gemini direct paths while installing normally everywhere else.
-- **Google Antigravity IDE Manager:** Scans `~/.gemini/config/skills`, `~/.gemini/antigravity/skills`, `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills`, `~/.agents/skills`, and optional project folders — showing estimated token usage with 1-click Disable/Enable and bulk **Disable Shown**.
-
----
-
-## Quick Start — Zero macOS Developer Warning
-
-### macOS (Zero Developer Warning)
-
-Apple's macOS Gatekeeper automatically tags any unsigned `.zip` downloaded through a web browser with `com.apple.quarantine`. Run the included one-line setup script once to install and locally sign the app into `/Applications`:
-
-```bash
-bash ./scripts/install_mac_app.sh
-```
-
-What this does automatically:
-1. Copies `AI Skill Installer.app` (with `installer_server.py` bundled inside) to `/Applications/AI Skill Installer.app`.
-2. Clears the browser quarantine attribute (`xattr -cr`).
-3. Applies a local ad-hoc Apple code signature (`codesign --force --deep --sign -`).
-4. Launches **AI Skill Installer.app** immediately — double-clicking it in `/Applications` opens **with zero macOS developer warning** from then on.
-
-*(Running `python3 app/installer_server.py` directly or cloning via `git clone` also never sets `com.apple.quarantine` and never triggers Gatekeeper.)*
-
-### Windows
-
-1. Download **`Easy-AI-Skill-Installer-Windows.zip`** from [Releases](../../releases) (or open `windows/`).
-2. Right-click → **Extract All...**
-3. Double-click **`AI Skill Installer.vbs`** (no black command window; includes a zero-Python PowerShell fallback).
-
-### Linux / WSL2
-
-```bash
-git clone https://github.com/<YOUR-GITHUB-USERNAME>/Easy-AI-Skill-Installer.git
-cd Easy-AI-Skill-Installer
-python3 app/installer_server.py
-```
+- **Google Antigravity IDE Manager:** Scans global and optional workspace skill folders, shows estimated context token usage, and lets you disable/re-enable skills non-destructively.
 
 ---
 
 ## Supported Operating Systems
 
-| OS | Launcher Included | Terminal Window? | Python Required? |
+| OS | App / Icon Format | Launcher | Python Required? |
 | :--- | :--- | :--- | :--- |
-| **macOS 12+** *(Apple Silicon & Intel)* | Native **`AI Skill Installer.app`** + `install_mac_app.sh` (zero-warning `/Applications` setup) | **None** | Uses macOS/Homebrew Python 3.9+ |
-| **Windows 10 & 11** | Silent **`AI Skill Installer.vbs`** + PowerShell fallback | **None** | **Optional** |
-| **Linux / WSL2** | `python3 app/installer_server.py` | Launches browser UI | Standard Python 3.9+ |
+| **macOS 12+** *(Apple Silicon & Intel)* | Multi-res Retina `.icns` (`128–1024px`) | Native **`AI Skill Installer.app`** (`/Applications` & Dock) | Uses macOS/Homebrew Python 3.9+ |
+| **Windows 10 & 11** | Multi-res `.ico` (`16–256px`) | Silent **`AI Skill Installer.vbs`** + PowerShell fallback | **Optional** |
+| **Linux / WSL2** | `.svg` + `512×512` `.png` + `.desktop` | `python3 app/installer_server.py` | Standard Python 3.9+ |
 
 ---
 
@@ -92,20 +98,30 @@ python3 app/installer_server.py
 ```text
 Easy-AI-Skill-Installer/
 ├── README.md
+├── MACOS-APPLICATIONS-INSTALL.txt           # Step-by-step /Applications & Dock guide
 ├── LICENSE
 ├── CONTRIBUTING.md
 ├── .gitignore
 ├── assets/
-│   └── social-preview.png                   # 1280×640 GitHub Social Card
+│   ├── social-preview.png                   # Updated 1280×640 GitHub Social Card
+│   └── icons/
+│       ├── magic-unbox-icon.svg             # Master scalable vector SVG
+│       ├── magic-unbox-icon-512.png         # 512×512 PNG for Linux & docs
+│       ├── AppIcon.icns                     # Multi-res macOS Retina Dock icon
+│       └── AppIcon.ico                      # Multi-res Windows icon
 ├── app/
-│   └── installer_server.py                  # Core zero-dependency visual installer & 5-platform manager
+│   └── installer_server.py                  # Core zero-dependency GUI (Magic Unbox header + favicon)
 ├── macos/
-│   └── AI Skill Installer.app/              # Native macOS app bundle (v1.2.0)
+│   └── AI Skill Installer.app/              # Self-contained macOS app bundle ready for /Applications & Dock
 ├── windows/
 │   ├── AI Skill Installer.vbs               # Silent Windows launcher
+│   ├── Create-Desktop-Shortcut.vbs          # Creates Desktop shortcut with Magic Unbox .ico
+│   ├── AppIcon.ico                          # Windows multi-res icon
 │   └── install_fallback.ps1                 # Zero-Python PowerShell fallback
+├── linux/
+│   └── easy-ai-skill-installer.desktop      # Linux desktop launcher entry
 ├── scripts/
-│   ├── install_mac_app.sh                   # Zero-warning macOS /Applications installer (xattr + local codesign)
+│   ├── install_mac_app.sh                   # Zero-warning /Applications + optional --add-to-dock installer
 │   └── build_releases.py                    # Rebuilds Mac & Windows standalone release ZIPs
 ├── examples/
 │   └── hello-skill.zip                      # Sample SKILL.md ZIP for quick testing

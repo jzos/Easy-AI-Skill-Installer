@@ -1,0 +1,38 @@
+======================================================================
+  HOW TO INSTALL "AI SKILL INSTALLER" INTO /APPLICATIONS & YOUR DOCK
+======================================================================
+
+OPTION 1 — ONE-COMMAND INSTALL TO /APPLICATIONS + PIN TO DOCK (RECOMMENDED)
+  1. Unzip Easy-AI-Skill-Installer-v1.3.zip.
+  2. Open Terminal inside the unzipped "Easy-AI-Skill-Installer" folder
+     (Tip: right-click the folder in Finder -> Services -> New Terminal at Folder).
+  3. Run:
+
+       bash ./scripts/install_mac_app.sh --add-to-dock
+
+  What this does automatically:
+   • Copies the self-contained "AI Skill Installer.app" (with the new Magic Unbox
+     multi-resolution Retina icon) into /Applications/AI Skill Installer.app.
+   • Clears macOS's browser quarantine flag (xattr -cr) and applies a local
+     ad-hoc signature so macOS never shows the "unidentified developer" warning.
+   • Pins "AI Skill Installer" directly to your macOS Dock and opens it immediately.
+
+  (Prefer to pin it manually? Omit --add-to-dock: bash ./scripts/install_mac_app.sh)
+
+
+OPTION 2 — DRAG & DROP IN FINDER
+  1. Open the unzipped folder -> macos/
+  2. Drag "AI Skill Installer.app" straight into your /Applications folder.
+     (The app is 100% self-contained — no need to keep the rest of the folder!)
+  3. Drag "AI Skill Installer.app" from /Applications onto your macOS Dock.
+  4. First launch only (if macOS Gatekeeper prompts for a downloaded app):
+     Go to System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
+     (Or run once in Terminal: xattr -cr "/Applications/AI Skill Installer.app")
+
+
+USING IT FROM YOUR DOCK
+  • Click the Magic Unbox icon in your Dock anytime to open Easy AI Skill Installer.
+  • If it's already running, clicking the Dock icon instantly re-opens the GUI tab
+    without spawning duplicate background servers.
+  • Click "Close Installer" in the top-right of the browser page to shut down the
+    local server cleanly when finished.

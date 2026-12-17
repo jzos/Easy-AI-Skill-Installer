@@ -1,10 +1,24 @@
 #!/bin/bash
+# Easy AI Skill Installer — macOS Applications & Dock Launcher
 MACOS_DIR="$(cd "$(dirname "$0")" && pwd)"
 RES_DIR="$MACOS_DIR/../Resources"
 
-# Locate installer_server.py (works both in standalone release .app AND inside cloned repo)
+# If already running (and no new ZIP argument passed), open the active tab instantly!
+STATE_FILE="$HOME/.easy-ai-skill-installer.json"
+if [ -z "${1:-}" ] && [ -f "$STATE_FILE" ] && command -v curl >/dev/null 2>&1; then
+  ACTIVE_URL="$(sed -n 's/.*"url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$STATE_FILE" | head -n 1)"
+  if [ -n "$ACTIVE_URL" ] && curl -sf --max-time 0.5 "${ACTIVE_URL}api/ping" >/dev/null 2>&1; then
+    open "$ACTIVE_URL"
+    exit 0
+  fi
+fi
+
+# Locate installer_server.py (self-contained inside .app/Contents/Resources/ first!)
 SERVER_PY=""
-for cand in   "$RES_DIR/installer_server.py"   "$MACOS_DIR/../../../../app/installer_server.py"   "$MACOS_DIR/../../../app/installer_server.py"; do
+for cand in \
+  "$RES_DIR/installer_server.py" \
+  "$MACOS_DIR/../../../../app/installer_server.py" \
+  "$MACOS_DIR/../../../app/installer_server.py"; do
   if [ -f "$cand" ]; then
     SERVER_PY="$cand"
     break
@@ -12,7 +26,7 @@ for cand in   "$RES_DIR/installer_server.py"   "$MACOS_DIR/../../../../app/insta
 done
 
 if [ -z "$SERVER_PY" ]; then
-  osascript -e 'display dialog "Could not find installer_server.py. Make sure you extracted the entire Easy-AI-Skill-Installer folder." buttons {"OK"} default button 1'
+  osascript -e 'display dialog "Could not find installer_server.py inside AI Skill Installer.app. Reinstall the app from Easy-AI-Skill-Installer." buttons {"OK"} default button 1'
   exit 1
 fi
 
@@ -28,12 +42,12 @@ if [ -z "$PYTHON_BIN" ] && command -v python3 >/dev/null 2>&1; then
 fi
 
 if [ -z "$PYTHON_BIN" ]; then
-  osascript -e 'display dialog "Python 3 is needed once to launch AI Skill Installer. Click OK to install Apple Command Line Tools, then reopen this app." buttons {"OK"} default button 1'
+  osascript -e 'display dialog "Python 3 is needed once to launch AI Skill Installer. Click OK to install Apple Command Line Tools, then reopen this app from Applications or your Dock." buttons {"OK"} default button 1'
   xcode-select --install 2>/dev/null || true
   exit 1
 fi
 
-if [ -n "$1" ]; then
+if [ -n "${1:-}" ]; then
   nohup "$PYTHON_BIN" "$SERVER_PY" "$1" >/dev/null 2>&1 &
 else
   nohup "$PYTHON_BIN" "$SERVER_PY" >/dev/null 2>&1 &

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=AI Skill Installer
+Comment=One-click visual installer & skill manager for Claude, ChatGPT, Hermes AI, Gemini, Grok & Antigravity IDE
+Exec=python3 %k/../app/installer_server.py
+Icon=magic-unbox-icon
+Terminal=false
+Type=Application
+Categories=Development;Utility;

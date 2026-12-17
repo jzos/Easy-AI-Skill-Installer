@@ -11,7 +11,7 @@ OUT.mkdir(exist_ok=True)
 
 def add_file(zf: zipfile.ZipFile, arcname: str, src: Path, executable: bool = False):
     info = zipfile.ZipInfo(arcname)
-    info.date_time = (2026, 12, 17, 14, 15, 0)
+    info.date_time = (2026, 12, 17, 15, 45, 0)
     info.compress_type = zipfile.ZIP_DEFLATED
     mode = 0o100755 if executable else 0o100644
     info.external_attr = (mode & 0xFFFF) << 16
@@ -20,39 +20,34 @@ def add_file(zf: zipfile.ZipFile, arcname: str, src: Path, executable: bool = Fa
 
 def add_text(zf: zipfile.ZipFile, arcname: str, text: str):
     info = zipfile.ZipInfo(arcname)
-    info.date_time = (2026, 12, 17, 14, 15, 0)
+    info.date_time = (2026, 12, 17, 15, 45, 0)
     info.compress_type = zipfile.ZIP_DEFLATED
     info.external_attr = (0o100644 & 0xFFFF) << 16
     zf.writestr(info, text.encode("utf-8"))
 
 
-MAC_README = """EASY AI SKILL INSTALLER v1.2 (macOS)
-====================================
+MAC_README = """EASY AI SKILL INSTALLER v1.3 (macOS — Applications & Dock Ready)
+================================================================
 
-OPTION A — ZERO DEVELOPER WARNING (Recommended — 1 Line, Once)
+RECOMMENDED (Zero Developer Warning + Pins to Dock):
 Open Terminal inside this unzipped folder and run:
 
-  bash ./Install-Mac-App-No-Warning.sh
+  bash ./Install-Mac-App-No-Warning.sh --add-to-dock
 
-This copies "AI Skill Installer.app" into /Applications, clears the browser
-quarantine tag, locally signs it, and launches it immediately — no macOS
-"unidentified developer" warning ever again!
+(Or omit --add-to-dock to install into /Applications and drag to the Dock yourself.)
 
-OPTION B — RUN DIRECTLY VIA PYTHON (Zero Warning, No Install Needed)
-  python3 "AI Skill Installer.app/Contents/Resources/installer_server.py"
-
-OPTION C — MANUAL GATEKEEPER APPROVAL
-Double-click "AI Skill Installer.app", then go to:
+MANUAL DRAG-AND-DROP:
+Drag "AI Skill Installer.app" straight into /Applications, then drag it to your Dock.
+If macOS prompts once on first open, go to:
   System Settings -> Privacy & Security -> click "Open Anyway".
 """
 
-WIN_README = """EASY AI SKILL INSTALLER v1.2 (Windows)
+WIN_README = """EASY AI SKILL INSTALLER v1.3 (Windows)
 ======================================
 1. Right-click the ZIP -> Extract All...
-2. Double-click "AI Skill Installer.vbs" (no black command window!).
-3. Manage skills across Claude, ChatGPT, Hermes AI, Gemini, Grok, and
-   Google Antigravity IDE from one visual screen!
-   (If Python isn't installed, a native Windows file-picker GUI opens automatically.)
+2. Double-click "AI Skill Installer.vbs" to launch immediately (no CMD window!).
+3. Optional: Double-click "Create-Desktop-Shortcut.vbs" to add a Desktop shortcut
+   with the Magic Unbox icon (right-click it to Pin to Taskbar or Start).
 """
 
 
@@ -63,7 +58,9 @@ def build():
     icns = ROOT / "macos" / "AI Skill Installer.app" / "Contents" / "Resources" / "AppIcon.icns"
     mac_install_sh = ROOT / "scripts" / "install_mac_app.sh"
     vbs = ROOT / "windows" / "AI Skill Installer.vbs"
+    shortcut_vbs = ROOT / "windows" / "Create-Desktop-Shortcut.vbs"
     ps1 = ROOT / "windows" / "install_fallback.ps1"
+    ico = ROOT / "windows" / "AppIcon.ico"
 
     mac_zip = OUT / "Easy-AI-Skill-Installer-Mac.zip"
     with zipfile.ZipFile(mac_zip, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -79,7 +76,11 @@ def build():
     win_zip = OUT / "Easy-AI-Skill-Installer-Windows.zip"
     with zipfile.ZipFile(win_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         add_file(zf, "Easy-AI-Skill-Installer-Windows/AI Skill Installer.vbs", vbs)
+        if shortcut_vbs.exists():
+            add_file(zf, "Easy-AI-Skill-Installer-Windows/Create-Desktop-Shortcut.vbs", shortcut_vbs)
         add_file(zf, "Easy-AI-Skill-Installer-Windows/install_fallback.ps1", ps1)
+        if ico.exists():
+            add_file(zf, "Easy-AI-Skill-Installer-Windows/AppIcon.ico", ico)
         add_file(zf, "Easy-AI-Skill-Installer-Windows/app/installer_server.py", server_py)
         add_text(zf, "Easy-AI-Skill-Installer-Windows/START-HERE.txt", WIN_README)
 

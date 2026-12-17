@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Easy AI Skill Installer v1.2 — Zero-Dependency Visual GUI for macOS, Windows & Linux.
+"""Easy AI Skill Installer v1.3 — Zero-Dependency Visual GUI for macOS, Windows & Linux.
 
 Runs 100% locally on 127.0.0.1 with zero external Python packages (Python 3.9+).
 - Drag & drop ANY agentskills.io SKILL.md .zip package (or pass a .zip path via CLI).
@@ -32,6 +32,10 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 PRELOAD_ZIP = None
+STATE_FILE = Path.home() / ".easy-ai-skill-installer.json"
+
+APP_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">\n  <defs>\n    <!-- App Tile Background -->\n    <linearGradient id="tileBg" x1="12%" y1="6%" x2="88%" y2="96%">\n      <stop offset="0%" stop-color="#21293a"/>\n      <stop offset="48%" stop-color="#131926"/>\n      <stop offset="100%" stop-color="#0a0e17"/>\n    </linearGradient>\n\n    <!-- Subtle Tile Rim Highlight -->\n    <linearGradient id="tileStroke" x1="15%" y1="0%" x2="85%" y2="100%">\n      <stop offset="0%" stop-color="#7489ab" stop-opacity="0.72"/>\n      <stop offset="45%" stop-color="#2a3548" stop-opacity="0.48"/>\n      <stop offset="100%" stop-color="#18e0a4" stop-opacity="0.38"/>\n    </linearGradient>\n\n    <!-- Silky Ambient Glow Behind Box -->\n    <radialGradient id="ambientGlow" cx="50%" cy="46%" r="48%">\n      <stop offset="0%" stop-color="#28f5bc" stop-opacity="0.46"/>\n      <stop offset="28%" stop-color="#15c4b8" stop-opacity="0.24"/>\n      <stop offset="58%" stop-color="#38bdf8" stop-opacity="0.09"/>\n      <stop offset="82%" stop-color="#6366f1" stop-opacity="0.03"/>\n      <stop offset="100%" stop-color="#0a0e17" stop-opacity="0"/>\n    </radialGradient>\n\n    <!-- Rising Magic Light Beam -->\n    <linearGradient id="magicBeam" x1="50%" y1="100%" x2="50%" y2="0%">\n      <stop offset="0%" stop-color="#76ffda" stop-opacity="0.86"/>\n      <stop offset="30%" stop-color="#26e8b4" stop-opacity="0.44"/>\n      <stop offset="65%" stop-color="#38bdf8" stop-opacity="0.14"/>\n      <stop offset="90%" stop-color="#818cf8" stop-opacity="0.03"/>\n      <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>\n    </linearGradient>\n\n    <!-- Box Interior Glow -->\n    <radialGradient id="boxCoreGlow" cx="50%" cy="56%" r="62%">\n      <stop offset="0%" stop-color="#e4fff7"/>\n      <stop offset="32%" stop-color="#48f7c6"/>\n      <stop offset="72%" stop-color="#0f857b"/>\n      <stop offset="100%" stop-color="#0d2533"/>\n    </radialGradient>\n\n    <!-- Soft Opening Mist -->\n    <radialGradient id="openingMist" cx="50%" cy="50%" r="50%">\n      <stop offset="0%" stop-color="#d4fff2" stop-opacity="0.72"/>\n      <stop offset="45%" stop-color="#42f7c4" stop-opacity="0.32"/>\n      <stop offset="78%" stop-color="#22e0b4" stop-opacity="0.08"/>\n      <stop offset="100%" stop-color="#22e0b4" stop-opacity="0"/>\n    </radialGradient>\n\n    <!-- Box Left Wall -->\n    <linearGradient id="boxLeft" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#313d56"/>\n      <stop offset="55%" stop-color="#1f283b"/>\n      <stop offset="100%" stop-color="#141b28"/>\n    </linearGradient>\n\n    <!-- Box Right Wall -->\n    <linearGradient id="boxRight" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#223c49"/>\n      <stop offset="50%" stop-color="#162936"/>\n      <stop offset="100%" stop-color="#0f1b26"/>\n    </linearGradient>\n\n    <!-- Box Flaps -->\n    <linearGradient id="flapBackLeft" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#525d82"/>\n      <stop offset="100%" stop-color="#252e44"/>\n    </linearGradient>\n    <linearGradient id="flapBackRight" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#476c80"/>\n      <stop offset="100%" stop-color="#1d3240"/>\n    </linearGradient>\n    <linearGradient id="flapFrontLeft" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#485778"/>\n      <stop offset="100%" stop-color="#242f46"/>\n    </linearGradient>\n    <linearGradient id="flapFrontRight" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#346b73"/>\n      <stop offset="100%" stop-color="#193440"/>\n    </linearGradient>\n\n    <!-- Mint Hero Cube Faces -->\n    <linearGradient id="cubeMintTop" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#d2fff2"/>\n      <stop offset="100%" stop-color="#3cf7c3"/>\n    </linearGradient>\n    <linearGradient id="cubeMintLeft" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#28dca9"/>\n      <stop offset="100%" stop-color="#0c786c"/>\n    </linearGradient>\n    <linearGradient id="cubeMintRight" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#1cb2a8"/>\n      <stop offset="100%" stop-color="#0a4e5c"/>\n    </linearGradient>\n\n    <!-- Cyan-Blue Cube Faces -->\n    <linearGradient id="cubeCyanTop" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#d4f6ff"/>\n      <stop offset="100%" stop-color="#38bdf8"/>\n    </linearGradient>\n    <linearGradient id="cubeCyanLeft" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#24a1e3"/>\n      <stop offset="100%" stop-color="#154d84"/>\n    </linearGradient>\n    <linearGradient id="cubeCyanRight" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#1d74b8"/>\n      <stop offset="100%" stop-color="#10325c"/>\n    </linearGradient>\n\n    <!-- Violet-Indigo Cube Faces -->\n    <linearGradient id="cubeVioletTop" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#e5dbff"/>\n      <stop offset="100%" stop-color="#8b7dff"/>\n    </linearGradient>\n    <linearGradient id="cubeVioletLeft" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#6e63e8"/>\n      <stop offset="100%" stop-color="#372f91"/>\n    </linearGradient>\n    <linearGradient id="cubeVioletRight" x1="0%" y1="0%" x2="100%" y2="100%">\n      <stop offset="0%" stop-color="#4e46b8"/>\n      <stop offset="100%" stop-color="#231f63"/>\n    </linearGradient>\n\n    <!-- Silky Cube Halos -->\n    <radialGradient id="haloMint" cx="50%" cy="50%" r="50%">\n      <stop offset="0%" stop-color="#4bffcc" stop-opacity="0.48"/>\n      <stop offset="35%" stop-color="#36ebb8" stop-opacity="0.22"/>\n      <stop offset="68%" stop-color="#22d4a8" stop-opacity="0.06"/>\n      <stop offset="100%" stop-color="#22d4a8" stop-opacity="0"/>\n    </radialGradient>\n    <radialGradient id="haloCyan" cx="50%" cy="50%" r="50%">\n      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.42"/>\n      <stop offset="38%" stop-color="#38bdf8" stop-opacity="0.18"/>\n      <stop offset="72%" stop-color="#38bdf8" stop-opacity="0.04"/>\n      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>\n    </radialGradient>\n    <radialGradient id="haloViolet" cx="50%" cy="50%" r="50%">\n      <stop offset="0%" stop-color="#8b7dff" stop-opacity="0.42"/>\n      <stop offset="38%" stop-color="#8b7dff" stop-opacity="0.18"/>\n      <stop offset="72%" stop-color="#8b7dff" stop-opacity="0.04"/>\n      <stop offset="100%" stop-color="#8b7dff" stop-opacity="0"/>\n    </radialGradient>\n\n    <!-- Ground Shadow -->\n    <radialGradient id="floorShadow" cx="50%" cy="50%" r="50%">\n      <stop offset="0%" stop-color="#02050a" stop-opacity="0.86"/>\n      <stop offset="55%" stop-color="#02050a" stop-opacity="0.38"/>\n      <stop offset="100%" stop-color="#02050a" stop-opacity="0"/>\n    </radialGradient>\n\n    <!-- Download Badge Glow -->\n    <linearGradient id="dlMint" x1="0%" y1="0%" x2="0%" y2="100%">\n      <stop offset="0%" stop-color="#c4ffed"/>\n      <stop offset="100%" stop-color="#1be4ac"/>\n    </linearGradient>\n\n    <clipPath id="tileClip">\n      <rect x="64" y="64" width="896" height="896" rx="206" ry="206"/>\n    </clipPath>\n  </defs>\n\n  <!-- Base Rounded App Tile (macOS / Windows / Linux Safe Proportions) -->\n  <rect x="64" y="64" width="896" height="896" rx="206" ry="206" fill="url(#tileBg)"/>\n\n  <g clip-path="url(#tileClip)">\n    <!-- Ambient Inner Glow -->\n    <circle cx="512" cy="462" r="440" fill="url(#ambientGlow)"/>\n\n    <!-- Floor Shadow under Box -->\n    <ellipse cx="512" cy="846" rx="276" ry="62" fill="url(#floorShadow)"/>\n\n    <!-- Back Open Flaps -->\n    <polygon points="312,500 512,400 426,344 226,444"\n             fill="url(#flapBackLeft)" stroke="#8e9bc4" stroke-width="5" stroke-linejoin="round"/>\n    <polygon points="512,400 712,500 798,444 598,344"\n             fill="url(#flapBackRight)" stroke="#6eddc8" stroke-width="5" stroke-linejoin="round"/>\n\n    <!-- Box Interior Glowing Well -->\n    <polygon points="512,400 712,500 512,600 312,500" fill="url(#boxCoreGlow)"/>\n\n    <!-- Magical Light Beam Rising Out of Box -->\n    <polygon points="312,500 712,500 824,166 200,166" fill="url(#magicBeam)"/>\n    <ellipse cx="512" cy="496" rx="240" ry="96" fill="url(#openingMist)"/>\n\n    <!-- Floating Skill Cubes -->\n    <!-- Cube 1: Left Cyan-Blue -->\n    <circle cx="358" cy="340" r="126" fill="url(#haloCyan)"/>\n    <g transform="translate(358, 340)">\n      <polygon points="0,-54 47,-27 0,0 -47,-27" fill="url(#cubeCyanTop)" stroke="#e0f7ff" stroke-width="3.5" stroke-linejoin="round"/>\n      <polygon points="-47,-27 0,0 0,54 -47,27" fill="url(#cubeCyanLeft)" stroke="#7bd8ff" stroke-width="3" stroke-linejoin="round"/>\n      <polygon points="47,-27 0,0 0,54 47,27" fill="url(#cubeCyanRight)" stroke="#4cb8f0" stroke-width="3" stroke-linejoin="round"/>\n      <circle cx="0" cy="-27" r="7.5" fill="#ffffff" opacity="0.9"/>\n    </g>\n\n    <!-- Cube 2: Right Violet-Indigo -->\n    <circle cx="668" cy="356" r="124" fill="url(#haloViolet)"/>\n    <g transform="translate(668, 356)">\n      <polygon points="0,-52 45,-26 0,0 -45,-26" fill="url(#cubeVioletTop)" stroke="#f0e8ff" stroke-width="3.5" stroke-linejoin="round"/>\n      <polygon points="-45,-26 0,0 0,52 -45,26" fill="url(#cubeVioletLeft)" stroke="#a79cff" stroke-width="3" stroke-linejoin="round"/>\n      <polygon points="45,-26 0,0 0,52 45,26" fill="url(#cubeVioletRight)" stroke="#7c70e8" stroke-width="3" stroke-linejoin="round"/>\n      <polygon points="0,-36 10,-26 0,-16 -10,-26" fill="#ffffff" opacity="0.88"/>\n    </g>\n\n    <!-- Cube 3: Top-Center Hero Mint -->\n    <circle cx="512" cy="242" r="158" fill="url(#haloMint)"/>\n    <g transform="translate(512, 242)">\n      <polygon points="0,-66 58,-33 0,0 -58,-33" fill="url(#cubeMintTop)" stroke="#ecfff9" stroke-width="4" stroke-linejoin="round"/>\n      <polygon points="-58,-33 0,0 0,66 -58,33" fill="url(#cubeMintLeft)" stroke="#7dffd9" stroke-width="3.5" stroke-linejoin="round"/>\n      <polygon points="58,-33 0,0 0,66 58,33" fill="url(#cubeMintRight)" stroke="#43e8bc" stroke-width="3.5" stroke-linejoin="round"/>\n      <polyline points="-38,-4 -20,6 -20,26" fill="none" stroke="#c8fff0" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>\n      <circle cx="-20" cy="28" r="4.5" fill="#eafffa"/>\n      <polyline points="38,-4 20,6 20,26" fill="none" stroke="#8effdf" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.78"/>\n      <circle cx="20" cy="28" r="4.5" fill="#c8fff0"/>\n    </g>\n\n    <!-- Cube 4: Emerging Center-Lower -->\n    <circle cx="512" cy="442" r="144" fill="url(#haloMint)"/>\n    <g transform="translate(512, 442)">\n      <polygon points="0,-58 51,-29 0,0 -51,-29" fill="url(#cubeMintTop)" stroke="#f2fffb" stroke-width="4" stroke-linejoin="round"/>\n      <polygon points="-51,-29 0,0 0,58 -51,29" fill="url(#cubeMintLeft)" stroke="#8affde" stroke-width="3.5" stroke-linejoin="round"/>\n      <polygon points="51,-29 0,0 0,58 51,29" fill="url(#cubeMintRight)" stroke="#48efc2" stroke-width="3.5" stroke-linejoin="round"/>\n      <polygon points="0,-46 34,-27 0,-12 -34,-27" fill="#ffffff" opacity="0.34"/>\n    </g>\n\n    <!-- Open Box Front Walls -->\n    <polygon points="312,500 512,600 512,848 312,748"\n             fill="url(#boxLeft)" stroke="#5b6d8f" stroke-width="5.5" stroke-linejoin="round"/>\n\n    <polygon points="512,600 712,500 712,748 512,848"\n             fill="url(#boxRight)" stroke="#3be8b8" stroke-width="5.5" stroke-linejoin="round"/>\n\n    <!-- Shipping Label & Barcode Accent on Front-Left Wall -->\n    <g opacity="0.86">\n      <polygon points="344,694 384,714 384,752 344,732" fill="#4c5382" stroke="#8892f5" stroke-width="2.8" stroke-linejoin="round"/>\n      <line x1="400" y1="724" x2="444" y2="746" stroke="#8194bc" stroke-width="6.5" stroke-linecap="round"/>\n      <line x1="400" y1="744" x2="432" y2="760" stroke="#5f7094" stroke-width="5.5" stroke-linecap="round"/>\n      <line x1="400" y1="763" x2="452" y2="789" stroke="#4a597a" stroke-width="5" stroke-linecap="round"/>\n    </g>\n\n    <!-- Glowing Mint Download Tray Badge on Front-Right Wall (clean clearance below flap) -->\n    <g transform="translate(618, 728) skewY(-26.565) scale(0.92)">\n      <rect x="-46" y="-46" width="92" height="92" rx="20" fill="#0c282a" stroke="#3af7c2" stroke-width="5.5"/>\n      <line x1="0" y1="-24" x2="0" y2="10" stroke="url(#dlMint)" stroke-width="10" stroke-linecap="round"/>\n      <polyline points="-16,-4 0,13 16,-4" fill="none" stroke="url(#dlMint)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>\n      <path d="M -23,15 L -23,24 C -23,28 -20,30 -16,30 L 16,30 C 20,30 23,28 23,24 L 23,15"\n            fill="none" stroke="url(#dlMint)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>\n    </g>\n\n    <!-- Front Open Flaps -->\n    <polygon points="312,500 512,600 428,652 228,552"\n             fill="url(#flapFrontLeft)" stroke="#92a5d1" stroke-width="5.5" stroke-linejoin="round"/>\n    <polygon points="512,600 712,500 796,552 596,652"\n             fill="url(#flapFrontRight)" stroke="#55f7c8" stroke-width="5.5" stroke-linejoin="round"/>\n\n    <!-- Center Bright Seam Highlight -->\n    <line x1="512" y1="600" x2="512" y2="846" stroke="#7effde" stroke-width="4.5" stroke-linecap="round" opacity="0.78"/>\n\n    <!-- Magic Sparkles & Mini Lightning Bolt -->\n    <polygon points="660,186 618,238 647,238 632,282 680,224 651,224"\n             fill="#7effda" stroke="#eafffa" stroke-width="3" stroke-linejoin="round"/>\n\n    <path d="M 322,206 Q 322,230 298,230 Q 322,230 322,254 Q 322,230 346,230 Q 322,230 322,206 Z" fill="#a2ffe6"/>\n    <path d="M 270,310 Q 270,324 256,324 Q 270,324 270,338 Q 270,324 284,324 Q 270,324 270,310 Z" fill="#7dd3fc"/>\n    <path d="M 424,166 Q 424,178 412,178 Q 424,178 424,190 Q 424,178 436,178 Q 424,178 424,166 Z" fill="#eafffa"/>\n    <path d="M 756,278 Q 756,296 738,296 Q 756,296 756,314 Q 756,296 774,296 Q 756,296 756,278 Z" fill="#a8ffea"/>\n\n    <circle cx="290" cy="394" r="6" fill="#6efad2" opacity="0.9"/>\n    <circle cx="738" cy="406" r="6.5" fill="#9b8cff" opacity="0.9"/>\n    <circle cx="598" cy="168" r="5.5" fill="#7dd3fc" opacity="0.9"/>\n    <circle cx="434" cy="388" r="5" fill="#eafffa" opacity="0.88"/>\n    <circle cx="590" cy="382" r="5" fill="#9effe4" opacity="0.88"/>\n  </g>\n\n  <!-- Crisp Outer Tile Bevel Stroke -->\n  <rect x="64" y="64" width="896" height="896" rx="206" ry="206"\n        fill="none" stroke="url(#tileStroke)" stroke-width="8"/>\n</svg>\n'
+
 
 
 def find_sample_zip() -> Path | None:
@@ -1619,7 +1623,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Easy AI Skill Installer v1.2</title>
+<title>Easy AI Skill Installer</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 <style>
   :root {
     --bg: #0a0d14;
@@ -1653,10 +1658,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .brand { display: flex; align-items: center; gap: 12px; }
   .icon {
-    width: 46px; height: 46px; border-radius: 13px;
-    background: linear-gradient(135deg, var(--mint), var(--blue));
-    display: grid; place-items: center; color: #041510; font-size: 22px; font-weight: 800;
+    width: 56px; height: 56px; border-radius: 14px;
+    display: grid; place-items: center; flex-shrink: 0;
+    filter: drop-shadow(0 6px 14px rgba(24, 224, 164, 0.25));
   }
+  .icon img { width: 56px; height: 56px; display: block; }
   h1 { font-size: 23px; letter-spacing: -0.02em; }
   .sub { font-size: 13.5px; color: var(--muted); }
   .btn-close {
@@ -1968,9 +1974,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <div class="wrap">
   <header>
     <div class="brand">
-      <div class="icon">⚡</div>
+      <div class="icon"><img src="/favicon.svg" alt="Easy AI Skill Installer Magic Unbox Icon" width="56" height="56" /></div>
       <div>
-        <h1>Easy AI Skill Installer <span class="pill blue" style="vertical-align:middle;margin-left:6px;">v1.2</span></h1>
+        <h1>Easy AI Skill Installer <span class="pill blue" style="vertical-align:middle;margin-left:6px;">v1.3</span></h1>
         <div class="sub">Install &amp; toggle <code>SKILL.md</code> skills individually across Claude, ChatGPT, Hermes AI, Gemini, Grok &amp; Antigravity IDE.</div>
       </div>
     </div>
@@ -2839,6 +2845,20 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
+        if path in ("/favicon.svg", "/icon.svg"):
+            body = APP_ICON_SVG.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if path == "/api/ping":
+            self.send_json({"ok": True, "version": "1.3.0"})
+            return
+
         if path == "/api/status":
             home = get_home()
             plats = [
@@ -3037,6 +3057,10 @@ def run_server(open_browser=True, port=0):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}/"
+    try:
+        STATE_FILE.write_text(json.dumps({"pid": os.getpid(), "url": url}) + "\n", encoding="utf-8")
+    except OSError:
+        pass
     if open_browser:
         threading.Timer(0.35, lambda: webbrowser.open(url)).start()
     try:
@@ -3045,6 +3069,13 @@ def run_server(open_browser=True, port=0):
         pass
     finally:
         server.server_close()
+        try:
+            if STATE_FILE.exists():
+                cur = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                if cur.get("pid") == os.getpid():
+                    STATE_FILE.unlink()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

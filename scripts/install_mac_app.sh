@@ -1,10 +1,18 @@
 #!/bin/bash
-# Easy AI Skill Installer — Zero-Warning macOS Setup
-# Copies AI Skill Installer.app into /Applications, removes macOS browser
-# quarantine attributes, applies a local ad-hoc signature so macOS never
-# shows the "unidentified developer" prompt again, and launches the app.
+# Easy AI Skill Installer v1.3 — macOS /Applications & Dock Installer
+# - Installs "AI Skill Installer.app" (with Magic Unbox icon) into /Applications
+# - Clears browser quarantine (xattr -cr) & applies local ad-hoc signature so macOS
+#   never shows the "unidentified developer" prompt again
+# - Pass --add-to-dock to automatically pin the Magic Unbox icon to your macOS Dock!
 
 set -euo pipefail
+
+ADD_TO_DOCK=0
+for arg in "$@"; do
+  if [ "$arg" = "--add-to-dock" ]; then
+    ADD_TO_DOCK=1
+  fi
+done
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -44,7 +52,7 @@ fi
 
 APP_DEST="$DEST_DIR/AI Skill Installer.app"
 
-echo "Installing AI Skill Installer.app to $APP_DEST ..."
+echo "1/4 Installing AI Skill Installer.app to $APP_DEST ..."
 rm -rf "$APP_DEST"
 cp -R "$APP_SRC" "$APP_DEST"
 
@@ -52,11 +60,24 @@ mkdir -p "$APP_DEST/Contents/Resources"
 cp "$SERVER_SRC" "$APP_DEST/Contents/Resources/installer_server.py"
 chmod +x "$APP_DEST/Contents/MacOS/launch" "$APP_DEST/Contents/Resources/installer_server.py"
 
-echo "Clearing macOS quarantine flag and applying local ad-hoc signature..."
+echo "2/4 Clearing macOS quarantine flag & applying local ad-hoc signature..."
 xattr -cr "$APP_DEST" 2>/dev/null || true
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "$APP_DEST" >/dev/null 2>&1 || true
 fi
+touch "$APP_DEST"
 
-echo "Done! Launching AI Skill Installer (zero developer warning)..."
+if [ "$ADD_TO_DOCK" = "1" ]; then
+  echo "3/4 Pinning AI Skill Installer to your macOS Dock..."
+  if ! defaults read com.apple.dock persistent-apps 2>/dev/null | grep -q "AI Skill Installer.app"; then
+    defaults write com.apple.dock persistent-apps -array-add \
+      "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>file://$APP_DEST/</string><key>_CFURLStringType</key><integer>15</integer></dict></dict></dict>"
+    killall Dock 2>/dev/null || true
+  fi
+else
+  echo "3/4 Tip: Drag \"$APP_DEST\" onto your Dock to pin it (or re-run with --add-to-dock)."
+fi
+
+echo "4/4 Launching AI Skill Installer..."
 open "$APP_DEST"
+echo "Done! You can now launch AI Skill Installer anytime from Applications, Spotlight, or your Dock."
