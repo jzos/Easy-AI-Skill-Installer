@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Easy AI Skill Installer v1.1 — Zero-Dependency Visual GUI for macOS, Windows & Linux.
+"""Easy AI Skill Installer v1.2 — Zero-Dependency Visual GUI for macOS, Windows & Linux.
 
-Runs 100% locally on 127.0.0.1 with zero external Python packages.
+Runs 100% locally on 127.0.0.1 with zero external Python packages (Python 3.9+).
 - Drag & drop ANY agentskills.io SKILL.md .zip package (or pass a .zip path via CLI).
-- Installs a single master copy to ~/.agents/skills/<skill-name>/ and automatically
-  links/syncs Hermes Agent, Claude Code, Google Antigravity IDE, Gemini CLI,
-  Grok Build, Cursor, Windsurf, and Goose.
-- Optional "Ignore in Google Antigravity IDE" checkbox during install (writes
-  ~/.gemini/config/skills.json exclude entry and skips Antigravity/Gemini paths).
-- Dedicated "Google Antigravity IDE — Active & Disabled Skills" section to inspect
-  currently loaded Antigravity skills and disable or re-enable them non-destructively.
+- Dedicated Skill Manager Windows for 5 AI Platforms:
+    Claude, ChatGPT, Hermes AI, Gemini, and Grok
+  Each window shows every skill installed for that platform and lets you cleanly
+  Enable or Disable skills per platform without affecting any other platform.
+- Google Antigravity IDE support: "Ignore on install" checkbox + Active Skills Manager.
+- Guided 1-click upload helpers (Show ZIP, Show Folder, Copy SKILL.md) and interactive
+  Claude checklist for cloud web apps.
 """
 
 from __future__ import annotations
@@ -56,13 +56,14 @@ def get_platforms(home: Path):
         or (home / ".gemini" / "config").exists()
         or (home / ".gemini" / "antigravity-cli").exists()
     )
+    codex_detected = (home / ".codex").exists() or (home / ".agents").exists()
     return [
         {
             "id": "agents",
-            "name": "Universal Shared Hub (Codex CLI, Gemini CLI, Cursor, VS Code/Copilot)",
+            "name": "Universal Shared Hub (ChatGPT/Codex CLI, Gemini CLI, Cursor, Copilot)",
             "short": "Universal Hub (~/.agents)",
             "detect_dir": home / ".agents",
-            "detected_override": None,
+            "detected_override": codex_detected,
             "skills_dir": home / ".agents" / "skills",
             "master": True,
             "default_checked": True,
@@ -71,8 +72,8 @@ def get_platforms(home: Path):
         },
         {
             "id": "hermes",
-            "name": "Hermes Agent (Nous Research)",
-            "short": "Hermes Agent",
+            "name": "Hermes AI (Nous Research)",
+            "short": "Hermes AI",
             "detect_dir": home / ".hermes",
             "detected_override": None,
             "skills_dir": home / ".hermes" / "skills",
@@ -83,8 +84,8 @@ def get_platforms(home: Path):
         },
         {
             "id": "claude",
-            "name": "Claude Code (Local CLI / VS Code)",
-            "short": "Claude Code",
+            "name": "Claude (Claude Code CLI / VS Code)",
+            "short": "Claude",
             "detect_dir": home / ".claude",
             "detected_override": None,
             "skills_dir": home / ".claude" / "skills",
@@ -107,8 +108,8 @@ def get_platforms(home: Path):
         },
         {
             "id": "gemini",
-            "name": "Gemini CLI (~/.gemini/skills)",
-            "short": "Gemini CLI",
+            "name": "Gemini (Gemini CLI — ~/.gemini/skills)",
+            "short": "Gemini",
             "detect_dir": home / ".gemini",
             "detected_override": None,
             "skills_dir": home / ".gemini" / "skills",
@@ -119,8 +120,8 @@ def get_platforms(home: Path):
         },
         {
             "id": "grok",
-            "name": "Grok Build (xAI Local Agent)",
-            "short": "Grok Build",
+            "name": "Grok (Grok Build Local CLI)",
+            "short": "Grok",
             "detect_dir": home / ".grok",
             "detected_override": None,
             "skills_dir": home / ".grok" / "skills",
@@ -229,6 +230,783 @@ CLOUD_APPS = [
 
 
 # ---------------------------------------------------------------------------
+# Generic Parsing, Stash & Path Safety Helpers
+# ---------------------------------------------------------------------------
+
+def parse_frontmatter(md_text: str):
+    match = re.match(r"^\s*---\s*\r?\n(.*?)\r?\n---", md_text, re.DOTALL)
+    if not match:
+        return {}
+    block = match.group(1)
+    result = {}
+    for line in block.splitlines():
+        if ":" in line and not line.startswith(" ") and not line.startswith("\t"):
+            k, v = line.split(":", 1)
+            result[k.strip()] = v.strip().strip('"').strip("'")
+    return result
+
+
+def validate_skill_folder_name(skill_name: str) -> str:
+    clean = (skill_name or "").strip()
+    if not clean or "/" in clean or "\\" in clean or clean in (".", "..") or ".." in clean:
+        raise ValueError(f"Invalid skill name: {skill_name!r}")
+    return clean
+
+
+def is_same_resolved_dir(a: Path, b: Path) -> bool:
+    try:
+        return a.exists() and b.exists() and a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def read_json_file(path: Path, default):
+    if not path.exists():
+        return default
+    raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return default
+    return json.loads(raw)
+
+
+def write_json_file(path: Path, data) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def read_skill_md_meta(skill_dir: Path) -> tuple[str, str]:
+    md = skill_dir / "SKILL.md"
+    if not md.exists():
+        return skill_dir.name, ""
+    text = md.read_text(encoding="utf-8", errors="ignore")
+    fm = parse_frontmatter(text)
+    return fm.get("name") or skill_dir.name, fm.get("description", "")
+
+
+def safe_delete_stashed_entry(entry: dict) -> None:
+    """Safely delete a stashed directory entry without ever touching empty/relative paths."""
+    raw_sp = entry.get("stash_path")
+    if entry.get("kind") == "dir" and isinstance(raw_sp, str) and raw_sp.strip():
+        sp = Path(raw_sp).resolve()
+        if sp.exists() and sp.is_dir():
+            shutil.rmtree(sp)
+
+
+def stash_item_safely(item: Path, stash_root: Path, bucket: str, skill_name: str, source_label: str) -> dict | None:
+    """Pause a symlink or directory by moving/recording it into stash_root."""
+    if not (item.exists() or item.is_symlink()):
+        return None
+    if item.is_symlink():
+        target = os.readlink(item)
+        item.unlink()
+        return {
+            "kind": "symlink",
+            "bucket": bucket,
+            "source_label": source_label,
+            "original_path": str(item),
+            "target": target,
+        }
+    if item.is_dir():
+        stash_dst = (stash_root / bucket / skill_name).resolve()
+        stash_dst.parent.mkdir(parents=True, exist_ok=True)
+        if stash_dst.exists():
+            shutil.rmtree(stash_dst)
+        shutil.move(str(item), str(stash_dst))
+        return {
+            "kind": "dir",
+            "bucket": bucket,
+            "source_label": source_label,
+            "original_path": str(item),
+            "stash_path": str(stash_dst),
+        }
+    return None
+
+
+def restore_stashed_entries(entries: list[dict]) -> list[str]:
+    actions = []
+    for entry in entries:
+        orig = Path(entry["original_path"])
+        orig.parent.mkdir(parents=True, exist_ok=True)
+        if orig.exists() or orig.is_symlink():
+            continue
+        kind = entry.get("kind")
+        if kind == "symlink":
+            target = entry.get("target", "")
+            if target:
+                try:
+                    os.symlink(target, orig, target_is_directory=True)
+                    actions.append(f"Restored symlink in {entry.get('source_label', orig.parent)}")
+                except OSError:
+                    tp = Path(target)
+                    if tp.exists() and tp.is_dir():
+                        shutil.copytree(tp, orig)
+                        actions.append(f"Restored copy in {entry.get('source_label', orig.parent)}")
+        elif kind == "dir":
+            raw_sp = entry.get("stash_path")
+            if isinstance(raw_sp, str) and raw_sp.strip():
+                sp = Path(raw_sp)
+                if sp.exists():
+                    shutil.move(str(sp), str(orig))
+                    actions.append(f"Restored folder in {entry.get('source_label', orig.parent)}")
+    return actions
+
+
+# ---------------------------------------------------------------------------
+# Per-Platform Config Parsers/Writers (Zero External Dependencies!)
+# ---------------------------------------------------------------------------
+
+# --- 1. Codex / ChatGPT (~/.codex/config.toml) ---
+CODEX_BLOCK_BEGIN = "# BEGIN EASY-AI-SKILL-INSTALLER DISABLED SKILLS"
+CODEX_BLOCK_END = "# END EASY-AI-SKILL-INSTALLER DISABLED SKILLS"
+
+
+def read_codex_disabled_skills(home: Path) -> set[str]:
+    cfg = home / ".codex" / "config.toml"
+    if not cfg.exists():
+        return set()
+    text = cfg.read_text(encoding="utf-8", errors="ignore")
+    disabled = set()
+    blocks = re.split(r"(?m)^\s*\[\[skills\.config\]\]\s*$", text)
+    for blk in blocks[1:]:
+        sub = re.split(r"(?m)^\s*\[", blk, maxsplit=1)[0]
+        if re.search(r"(?m)^\s*enabled\s*=\s*false\b", sub):
+            m_name = re.search(r'(?m)^\s*name\s*=\s*"([^"]+)"', sub)
+            if m_name:
+                disabled.add(m_name.group(1).strip())
+            else:
+                m_path = re.search(r'(?m)^\s*path\s*=\s*"([^"]+)"', sub)
+                if m_path:
+                    disabled.add(Path(m_path.group(1)).name)
+    return disabled
+
+
+def write_codex_disabled_skills(home: Path, disabled_names: list[str]) -> Path:
+    cfg = home / ".codex" / "config.toml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    existing = cfg.read_text(encoding="utf-8", errors="ignore") if cfg.exists() else ""
+
+    pattern = re.compile(
+        re.escape(CODEX_BLOCK_BEGIN) + r".*?" + re.escape(CODEX_BLOCK_END) + r"\r?\n?",
+        re.DOTALL,
+    )
+    cleaned = re.sub(pattern, "", existing).rstrip()
+
+    clean_names = sorted(set(x for x in disabled_names if x))
+    if clean_names:
+        lines = [CODEX_BLOCK_BEGIN]
+        for sname in clean_names:
+            lines.append("[[skills.config]]")
+            lines.append(f'name = "{sname}"')
+            lines.append("enabled = false")
+            lines.append("")
+        lines.append(CODEX_BLOCK_END)
+        managed = "\n".join(lines) + "\n"
+        new_text = (cleaned + "\n\n" + managed) if cleaned else managed
+    else:
+        new_text = (cleaned + "\n") if cleaned else ""
+
+    cfg.write_text(new_text, encoding="utf-8")
+    return cfg
+
+
+# --- 2. Hermes AI (~/.hermes/config.yaml -> skills.disabled) ---
+def read_hermes_disabled_skills(home: Path) -> list[str]:
+    cfg = home / ".hermes" / "config.yaml"
+    if not cfg.exists():
+        return []
+    lines = cfg.read_text(encoding="utf-8", errors="ignore").splitlines()
+    in_skills = False
+    in_disabled = False
+    disabled_indent = 0
+    found = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+
+        if indent == 0:
+            in_skills = bool(re.match(r"^skills\s*:", stripped))
+            in_disabled = False
+            continue
+
+        if not in_skills:
+            continue
+
+        if in_disabled:
+            if indent <= disabled_indent and not stripped.startswith("-"):
+                in_disabled = False
+            elif stripped.startswith("-"):
+                val = stripped[1:].strip().split("#", 1)[0].strip().strip('"').strip("'")
+                if val:
+                    found.append(val)
+                continue
+
+        m_dis = re.match(r"^disabled\s*:\s*(.*)$", stripped)
+        if m_dis:
+            rest = m_dis.group(1).split("#", 1)[0].strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                inner = rest[1:-1].strip()
+                if inner:
+                    for part in inner.split(","):
+                        v = part.strip().strip('"').strip("'")
+                        if v:
+                            found.append(v)
+                in_disabled = False
+            else:
+                in_disabled = True
+                disabled_indent = indent
+
+    return sorted(set(found))
+
+
+def write_hermes_disabled_skills(home: Path, disabled_names: list[str]) -> Path:
+    cfg = home / ".hermes" / "config.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    clean_names = sorted(set(x for x in disabled_names if x))
+
+    if not cfg.exists():
+        if not clean_names:
+            return cfg
+        block = "skills:\n  disabled:\n" + "".join(f"    - {n}\n" for n in clean_names)
+        cfg.write_text(block, encoding="utf-8")
+        return cfg
+
+    orig_lines = cfg.read_text(encoding="utf-8", errors="ignore").splitlines()
+
+    skills_start = None
+    skills_end = len(orig_lines)
+    for idx, line in enumerate(orig_lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            if skills_start is None and re.match(r"^skills\s*:", stripped):
+                skills_start = idx
+            elif skills_start is not None:
+                skills_end = idx
+                break
+
+    def build_disabled_lines(key_indent: int) -> list[str]:
+        pad = " " * key_indent
+        if not clean_names:
+            return [f"{pad}disabled: []"]
+        out = [f"{pad}disabled:"]
+        for n in clean_names:
+            out.append(f"{pad}  - {n}")
+        return out
+
+    if skills_start is None:
+        if not clean_names:
+            return cfg
+        new_lines = list(orig_lines)
+        if new_lines and new_lines[-1].strip():
+            new_lines.append("")
+        new_lines.append("skills:")
+        new_lines.extend(build_disabled_lines(2))
+        cfg.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        return cfg
+
+    child_indent = 2
+    dis_start = None
+    dis_end = None
+    dis_indent = 2
+
+    for idx in range(skills_start + 1, skills_end):
+        line = orig_lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if child_indent == 2 and indent > 0 and dis_start is None:
+            child_indent = indent
+
+        if dis_start is not None:
+            if indent <= dis_indent and not stripped.startswith("-"):
+                dis_end = idx
+                break
+            continue
+
+        if re.match(r"^disabled\s*:", stripped):
+            dis_start = idx
+            dis_indent = indent
+            rest = stripped.split(":", 1)[1].split("#", 1)[0].strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                dis_end = idx + 1
+                break
+
+    if dis_start is not None and dis_end is None:
+        dis_end = skills_end
+
+    if dis_start is not None:
+        replacement = build_disabled_lines(dis_indent)
+        new_lines = orig_lines[:dis_start] + replacement + orig_lines[dis_end:]
+    else:
+        insert_at = skills_end
+        while insert_at > skills_start + 1 and not orig_lines[insert_at - 1].strip():
+            insert_at -= 1
+        replacement = build_disabled_lines(child_indent)
+        new_lines = orig_lines[:insert_at] + replacement + orig_lines[insert_at:]
+
+    cfg.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    return cfg
+
+
+# --- 3. Gemini CLI (~/.gemini/settings.json -> skills.disabled) ---
+def read_gemini_settings(home: Path) -> dict:
+    p = home / ".gemini" / "settings.json"
+    if not p.exists():
+        return {}
+    data = read_json_file(p, {})
+    if not isinstance(data, dict):
+        raise ValueError("~/.gemini/settings.json must be a JSON object.")
+    return data
+
+
+def read_gemini_disabled_skills(home: Path) -> list[str]:
+    try:
+        data = read_gemini_settings(home)
+    except Exception:
+        return []
+    skills_obj = data.get("skills")
+    if isinstance(skills_obj, dict) and isinstance(skills_obj.get("disabled"), list):
+        return sorted(set(x for x in skills_obj["disabled"] if isinstance(x, str)))
+    return []
+
+
+def write_gemini_disabled_skills(home: Path, disabled_names: list[str]) -> Path:
+    p = home / ".gemini" / "settings.json"
+    data = read_gemini_settings(home)
+    skills_obj = data.get("skills")
+    if not isinstance(skills_obj, dict):
+        skills_obj = {}
+    clean_names = sorted(set(x for x in disabled_names if x))
+    if clean_names:
+        skills_obj["disabled"] = clean_names
+        data["skills"] = skills_obj
+    else:
+        skills_obj.pop("disabled", None)
+        if skills_obj:
+            data["skills"] = skills_obj
+        else:
+            data.pop("skills", None)
+    return write_json_file(p, data)
+
+
+# --- 4. Grok (~/.grok/skills-disabled.json) ---
+def read_grok_disabled_skills(home: Path) -> list[str]:
+    p = home / ".grok" / "skills-disabled.json"
+    try:
+        data = read_json_file(p, {})
+        if isinstance(data, dict) and isinstance(data.get("disabled"), list):
+            return sorted(set(x for x in data["disabled"] if isinstance(x, str)))
+    except Exception:
+        pass
+    return []
+
+
+def write_grok_disabled_skills(home: Path, disabled_names: list[str]) -> Path:
+    p = home / ".grok" / "skills-disabled.json"
+    clean_names = sorted(set(x for x in disabled_names if x))
+    return write_json_file(p, {"disabled": clean_names})
+
+
+# ---------------------------------------------------------------------------
+# 5 Dedicated AI Platform Windows — Scan & Enable/Disable Engine
+# ---------------------------------------------------------------------------
+
+PLATFORM_WINDOWS_META = [
+    {
+        "id": "claude",
+        "name": "Claude",
+        "accent": "#f97316",
+        "subtitle": "Claude Code (~/.claude/skills)",
+        "trigger_prefix": "/",
+        "reload_hint": "Run /reload-skills in an open Claude Code session, or start a new one.",
+        "cloud_note": "Manages local Claude Code skills. Toggle Claude.ai web skills at claude.ai/customize/skills.",
+    },
+    {
+        "id": "chatgpt",
+        "name": "ChatGPT",
+        "accent": "#10b981",
+        "subtitle": "Codex & Local Hub (~/.codex + ~/.agents/skills)",
+        "trigger_prefix": "$",
+        "reload_hint": "Restart Codex CLI / IDE extension so ~/.codex/config.toml reloads.",
+        "cloud_note": "Manages local ChatGPT/Codex skills via ~/.codex/config.toml. Manage ChatGPT Web skills in Plugins -> Skills.",
+    },
+    {
+        "id": "hermes",
+        "name": "Hermes AI",
+        "accent": "#a855f7",
+        "subtitle": "Hermes Agent (~/.hermes/skills & config.yaml)",
+        "trigger_prefix": "/",
+        "reload_hint": "Run /reset in an open Hermes chat (or restart Hermes Desktop).",
+        "cloud_note": "Writes skills.disabled in ~/.hermes/config.yaml and pauses direct ~/.hermes/skills entries.",
+    },
+    {
+        "id": "gemini",
+        "name": "Gemini",
+        "accent": "#38bdf8",
+        "subtitle": "Gemini CLI (~/.gemini/skills & settings.json)",
+        "trigger_prefix": "/",
+        "reload_hint": "Run /skills reload (or restart Gemini CLI) to apply ~/.gemini/settings.json.",
+        "cloud_note": "Updates skills.disabled in ~/.gemini/settings.json. Use Antigravity Manager below for Antigravity IDE.",
+    },
+    {
+        "id": "grok",
+        "name": "Grok",
+        "accent": "#e2e8f0",
+        "subtitle": "Grok Build (~/.grok/skills)",
+        "trigger_prefix": "/",
+        "reload_hint": "Start a new Grok Build session to apply changes.",
+        "cloud_note": "Manages local Grok Build CLI skills. For Grok.com web, manage skills inside your Grok Workspace.",
+    },
+]
+
+
+def get_platform_stash_paths(home: Path, plat_id: str) -> tuple[Path, Path]:
+    base_map = {
+        "claude": home / ".claude" / ".disabled-skills",
+        "chatgpt": home / ".codex" / ".disabled-skills",
+        "hermes": home / ".hermes" / ".disabled-skills",
+        "gemini": home / ".gemini" / ".disabled-skills",
+        "grok": home / ".grok" / ".disabled-skills",
+    }
+    root = base_map[plat_id]
+    return root, root / "manifest.json"
+
+
+def _iter_hermes_direct_skills(hermes_skills_dir: Path):
+    if not hermes_skills_dir.exists() or not hermes_skills_dir.is_dir():
+        return
+    for child in sorted(hermes_skills_dir.iterdir()):
+        if child.name.startswith(".") or not child.is_dir():
+            continue
+        if (child / "SKILL.md").exists():
+            yield child.name, child, "~/.hermes/skills"
+        else:
+            for sub in sorted(child.iterdir()):
+                if sub.name.startswith(".") or not sub.is_dir():
+                    continue
+                if (sub / "SKILL.md").exists():
+                    yield sub.name, sub, f"~/.hermes/skills/{child.name}"
+
+
+def scan_single_platform_window(home: Path, plat_id: str) -> dict:
+    meta = [m for m in PLATFORM_WINDOWS_META if m["id"] == plat_id][0]
+    agents_skills = home / ".agents" / "skills"
+    stash_root, stash_manifest_path = get_platform_stash_paths(home, plat_id)
+    stash = read_json_file(stash_manifest_path, {}) if stash_manifest_path.exists() else {}
+    if not isinstance(stash, dict):
+        stash = {}
+
+    skills_map: dict[str, dict] = {}
+
+    def ensure_rec(name: str):
+        if name not in skills_map:
+            skills_map[name] = {
+                "name": name,
+                "display_name": name,
+                "description": "",
+                "sources": [],
+                "stashed_sources": [],
+                "config_disabled": False,
+                "direct_active": False,
+                "shared_active": False,
+                "cloud_synced": False,
+                "trigger": f"{meta['trigger_prefix']}{name}",
+            }
+        return skills_map[name]
+
+    def ingest_dir(directory: Path, label: str, is_shared: bool = False, cloud_synced: bool = False):
+        if not directory.exists() or not directory.is_dir():
+            return
+        for child in sorted(directory.iterdir()):
+            if child.name.startswith(".") or not child.is_dir():
+                continue
+            if not (child / "SKILL.md").exists():
+                continue
+            rec = ensure_rec(child.name)
+            if label not in rec["sources"]:
+                rec["sources"].append(label)
+            if is_shared:
+                rec["shared_active"] = True
+            else:
+                rec["direct_active"] = True
+            if cloud_synced:
+                rec["cloud_synced"] = True
+            if not rec["description"]:
+                dname, desc = read_skill_md_meta(child)
+                rec["display_name"] = dname
+                rec["description"] = desc
+
+    detected = False
+    config_path = ""
+    primary_dir = ""
+
+    if plat_id == "claude":
+        c_dir = home / ".claude" / "skills"
+        detected = (home / ".claude").exists()
+        primary_dir = str(c_dir)
+        config_path = str(c_dir)
+        ingest_dir(c_dir, "~/.claude/skills", is_shared=False)
+        ingest_dir(c_dir / "synced", "~/.claude/skills/synced (Claude.ai)", is_shared=False, cloud_synced=True)
+
+    elif plat_id == "chatgpt":
+        codex_dir = home / ".codex" / "skills"
+        detected = (home / ".codex").exists() or agents_skills.exists()
+        primary_dir = str(agents_skills)
+        config_path = str(home / ".codex" / "config.toml")
+        ingest_dir(codex_dir, "~/.codex/skills", is_shared=False)
+        ingest_dir(agents_skills, "~/.agents/skills", is_shared=True)
+        for dname in read_codex_disabled_skills(home):
+            rec = ensure_rec(dname)
+            rec["config_disabled"] = True
+
+    elif plat_id == "hermes":
+        h_dir = home / ".hermes" / "skills"
+        detected = (home / ".hermes").exists()
+        primary_dir = str(h_dir)
+        config_path = str(home / ".hermes" / "config.yaml")
+        for sname, spath, lbl in _iter_hermes_direct_skills(h_dir):
+            rec = ensure_rec(sname)
+            if lbl not in rec["sources"]:
+                rec["sources"].append(lbl)
+            rec["direct_active"] = True
+            if not rec["description"]:
+                dname, desc = read_skill_md_meta(spath)
+                rec["display_name"] = dname
+                rec["description"] = desc
+        if hermes_uses_agents_external_dir(home, agents_skills):
+            ingest_dir(agents_skills, "~/.agents/skills (external_dirs)", is_shared=True)
+        for dname in read_hermes_disabled_skills(home):
+            rec = ensure_rec(dname)
+            rec["config_disabled"] = True
+
+    elif plat_id == "gemini":
+        g_dir = home / ".gemini" / "skills"
+        detected = (home / ".gemini").exists() or agents_skills.exists()
+        primary_dir = str(g_dir)
+        config_path = str(home / ".gemini" / "settings.json")
+        is_sym = is_same_resolved_dir(g_dir, agents_skills)
+        ingest_dir(g_dir, "~/.gemini/skills" + (" (→ ~/.agents/skills)" if is_sym else ""), is_shared=is_sym)
+        ingest_dir(agents_skills, "~/.agents/skills", is_shared=True)
+        for dname in read_gemini_disabled_skills(home):
+            rec = ensure_rec(dname)
+            rec["config_disabled"] = True
+
+    elif plat_id == "grok":
+        gk_dir = home / ".grok" / "skills"
+        detected = (home / ".grok").exists()
+        primary_dir = str(gk_dir)
+        config_path = str(gk_dir)
+        ingest_dir(gk_dir, "~/.grok/skills", is_shared=False)
+        for dname in read_grok_disabled_skills(home):
+            rec = ensure_rec(dname)
+            rec["config_disabled"] = True
+
+    for sname, entries in stash.items():
+        if not isinstance(entries, list) or not entries:
+            continue
+        rec = ensure_rec(sname)
+        for entry in entries:
+            lbl = entry.get("source_label") or primary_dir
+            if lbl not in rec["stashed_sources"]:
+                rec["stashed_sources"].append(lbl)
+            if not rec["description"]:
+                raw_sp = entry.get("stash_path")
+                if entry.get("kind") == "dir" and isinstance(raw_sp, str) and raw_sp.strip():
+                    sp = Path(raw_sp)
+                    if sp.exists():
+                        dname, desc = read_skill_md_meta(sp)
+                        rec["display_name"] = dname
+                        rec["description"] = desc
+                elif entry.get("kind") == "symlink" and entry.get("target"):
+                    tp = Path(entry["target"])
+                    if tp.exists():
+                        dname, desc = read_skill_md_meta(tp)
+                        rec["display_name"] = dname
+                        rec["description"] = desc
+
+    items = []
+    active_count = 0
+    disabled_count = 0
+    for sname, rec in skills_map.items():
+        has_any_active = rec["direct_active"] or rec["shared_active"]
+        if rec["config_disabled"]:
+            status = "disabled"
+        elif has_any_active:
+            status = "active"
+        else:
+            status = "disabled"
+
+        rec["status"] = status
+        if status == "active":
+            active_count += 1
+        else:
+            disabled_count += 1
+        items.append(rec)
+
+    items.sort(key=lambda x: (0 if x["status"] == "active" else 1, x["name"].lower()))
+
+    return {
+        "id": plat_id,
+        "name": meta["name"],
+        "accent": meta["accent"],
+        "subtitle": meta["subtitle"],
+        "reload_hint": meta["reload_hint"],
+        "cloud_note": meta["cloud_note"],
+        "detected": detected,
+        "primary_dir": primary_dir,
+        "config_path": config_path,
+        "summary": {
+            "total": len(items),
+            "active": active_count,
+            "disabled": disabled_count,
+        },
+        "skills": items,
+    }
+
+
+def scan_all_platform_windows(home: Path) -> dict:
+    windows = [scan_single_platform_window(home, m["id"]) for m in PLATFORM_WINDOWS_META]
+    return {"ok": True, "windows": windows}
+
+
+def set_platform_skill_state(home: Path, plat_id: str, skill_name: str, enabled: bool) -> dict:
+    valid_ids = {m["id"] for m in PLATFORM_WINDOWS_META}
+    if plat_id not in valid_ids:
+        raise ValueError(f"Unsupported platform: {plat_id}")
+    skill_name = validate_skill_folder_name(skill_name)
+    agents_skills = home / ".agents" / "skills"
+    stash_root, stash_manifest_path = get_platform_stash_paths(home, plat_id)
+    stash = read_json_file(stash_manifest_path, {}) if stash_manifest_path.exists() else {}
+    if not isinstance(stash, dict):
+        stash = {}
+
+    actions = []
+
+    if not enabled:
+        entries = list(stash.get(skill_name, []))
+
+        if plat_id == "claude":
+            c_dir = home / ".claude" / "skills"
+            if not is_same_resolved_dir(c_dir, agents_skills):
+                st = stash_item_safely(c_dir / skill_name, stash_root, "claude", skill_name, "~/.claude/skills")
+                if st:
+                    entries = [e for e in entries if e.get("original_path") != st["original_path"]]
+                    entries.append(st)
+                    actions.append("Paused in ~/.claude/skills")
+
+        elif plat_id == "chatgpt":
+            codex_dir = home / ".codex" / "skills"
+            if not is_same_resolved_dir(codex_dir, agents_skills):
+                st = stash_item_safely(codex_dir / skill_name, stash_root, "codex", skill_name, "~/.codex/skills")
+                if st:
+                    entries = [e for e in entries if e.get("original_path") != st["original_path"]]
+                    entries.append(st)
+                    actions.append("Paused in ~/.codex/skills")
+            cur = read_codex_disabled_skills(home)
+            cur.add(skill_name)
+            write_codex_disabled_skills(home, sorted(cur))
+            actions.append("Set enabled = false in ~/.codex/config.toml")
+
+        elif plat_id == "hermes":
+            h_dir = home / ".hermes" / "skills"
+            if not is_same_resolved_dir(h_dir, agents_skills):
+                for sname, spath, lbl in list(_iter_hermes_direct_skills(h_dir)):
+                    if sname == skill_name:
+                        bucket = lbl.replace("~/.hermes/", "").replace("/", "_")
+                        st = stash_item_safely(spath, stash_root, bucket, skill_name, lbl)
+                        if st:
+                            entries = [e for e in entries if e.get("original_path") != st["original_path"]]
+                            entries.append(st)
+                            actions.append(f"Paused in {lbl}")
+            cur = set(read_hermes_disabled_skills(home))
+            cur.add(skill_name)
+            write_hermes_disabled_skills(home, sorted(cur))
+            actions.append("Added to skills.disabled in ~/.hermes/config.yaml")
+
+        elif plat_id == "gemini":
+            g_dir = home / ".gemini" / "skills"
+            if not is_same_resolved_dir(g_dir, agents_skills):
+                st = stash_item_safely(g_dir / skill_name, stash_root, "gemini", skill_name, "~/.gemini/skills")
+                if st:
+                    entries = [e for e in entries if e.get("original_path") != st["original_path"]]
+                    entries.append(st)
+                    actions.append("Paused in ~/.gemini/skills")
+            cur = set(read_gemini_disabled_skills(home))
+            cur.add(skill_name)
+            write_gemini_disabled_skills(home, sorted(cur))
+            actions.append("Added to skills.disabled in ~/.gemini/settings.json")
+
+        elif plat_id == "grok":
+            gk_dir = home / ".grok" / "skills"
+            if not is_same_resolved_dir(gk_dir, agents_skills):
+                st = stash_item_safely(gk_dir / skill_name, stash_root, "grok", skill_name, "~/.grok/skills")
+                if st:
+                    entries = [e for e in entries if e.get("original_path") != st["original_path"]]
+                    entries.append(st)
+                    actions.append("Paused in ~/.grok/skills")
+            cur = set(read_grok_disabled_skills(home))
+            cur.add(skill_name)
+            write_grok_disabled_skills(home, sorted(cur))
+            actions.append("Marked disabled in ~/.grok/skills-disabled.json")
+
+        if entries:
+            stash[skill_name] = entries
+            write_json_file(stash_manifest_path, stash)
+
+        return {"ok": True, "platform": plat_id, "skill": skill_name, "enabled": False, "actions": actions}
+
+    # --- Re-enabling ---
+    entries = stash.pop(skill_name, [])
+    if entries:
+        actions.extend(restore_stashed_entries(entries))
+        write_json_file(stash_manifest_path, stash)
+
+    if plat_id == "chatgpt":
+        cur = read_codex_disabled_skills(home)
+        if skill_name in cur:
+            cur.discard(skill_name)
+            write_codex_disabled_skills(home, sorted(cur))
+            actions.append("Removed enabled = false from ~/.codex/config.toml")
+
+    elif plat_id == "hermes":
+        cur = set(read_hermes_disabled_skills(home))
+        if skill_name in cur:
+            cur.discard(skill_name)
+            write_hermes_disabled_skills(home, sorted(cur))
+            actions.append("Removed from skills.disabled in ~/.hermes/config.yaml")
+
+    elif plat_id == "gemini":
+        cur = set(read_gemini_disabled_skills(home))
+        if skill_name in cur:
+            cur.discard(skill_name)
+            write_gemini_disabled_skills(home, sorted(cur))
+            actions.append("Removed from skills.disabled in ~/.gemini/settings.json")
+
+    elif plat_id == "grok":
+        cur = set(read_grok_disabled_skills(home))
+        if skill_name in cur:
+            cur.discard(skill_name)
+            write_grok_disabled_skills(home, sorted(cur))
+            actions.append("Removed from ~/.grok/skills-disabled.json")
+
+    master = agents_skills / skill_name
+    if plat_id in ("claude", "grok") and master.exists():
+        dst = home / f".{plat_id}" / "skills" / skill_name
+        if not (dst.exists() or dst.is_symlink()):
+            link_or_copy(master, dst)
+            actions.append(f"Linked from ~/.agents/skills/{skill_name}")
+
+    return {"ok": True, "platform": plat_id, "skill": skill_name, "enabled": True, "actions": actions}
+
+
+# ---------------------------------------------------------------------------
 # Google Antigravity IDE Management Helpers
 # ---------------------------------------------------------------------------
 
@@ -246,61 +1024,17 @@ def get_antigravity_stash_manifest_path(home: Path) -> Path:
 
 def get_antigravity_sources(home: Path, workspace_dir: Path | None = None):
     sources = [
-        {
-            "id": "ag_config",
-            "label": "~/.gemini/config/skills",
-            "path": home / ".gemini" / "config" / "skills",
-            "direct_ag": True,
-            "shared_hub": False,
-        },
-        {
-            "id": "ag_ide",
-            "label": "~/.gemini/antigravity/skills",
-            "path": home / ".gemini" / "antigravity" / "skills",
-            "direct_ag": True,
-            "shared_hub": False,
-        },
-        {
-            "id": "ag_cli",
-            "label": "~/.gemini/antigravity-cli/skills",
-            "path": home / ".gemini" / "antigravity-cli" / "skills",
-            "direct_ag": True,
-            "shared_hub": False,
-        },
-        {
-            "id": "gemini_shared",
-            "label": "~/.gemini/skills",
-            "path": home / ".gemini" / "skills",
-            "direct_ag": True,
-            "shared_hub": False,
-        },
-        {
-            "id": "agents_hub",
-            "label": "~/.agents/skills",
-            "path": home / ".agents" / "skills",
-            "direct_ag": False,
-            "shared_hub": True,
-        },
+        {"id": "ag_config", "label": "~/.gemini/config/skills", "path": home / ".gemini" / "config" / "skills", "direct_ag": True, "shared_hub": False},
+        {"id": "ag_ide", "label": "~/.gemini/antigravity/skills", "path": home / ".gemini" / "antigravity" / "skills", "direct_ag": True, "shared_hub": False},
+        {"id": "ag_cli", "label": "~/.gemini/antigravity-cli/skills", "path": home / ".gemini" / "antigravity-cli" / "skills", "direct_ag": True, "shared_hub": False},
+        {"id": "gemini_shared", "label": "~/.gemini/skills", "path": home / ".gemini" / "skills", "direct_ag": True, "shared_hub": False},
+        {"id": "agents_hub", "label": "~/.agents/skills", "path": home / ".agents" / "skills", "direct_ag": False, "shared_hub": True},
     ]
     if workspace_dir:
         ws = workspace_dir.expanduser().resolve()
         if ws.exists() and ws.is_dir():
-            sources.append({
-                "id": "ws_agents",
-                "label": f"{ws.name}/.agents/skills",
-                "path": ws / ".agents" / "skills",
-                "direct_ag": False,
-                "shared_hub": False,
-                "workspace": True,
-            })
-            sources.append({
-                "id": "ws_agent_legacy",
-                "label": f"{ws.name}/.agent/skills",
-                "path": ws / ".agent" / "skills",
-                "direct_ag": False,
-                "shared_hub": False,
-                "workspace": True,
-            })
+            sources.append({"id": "ws_agents", "label": f"{ws.name}/.agents/skills", "path": ws / ".agents" / "skills", "direct_ag": False, "shared_hub": False, "workspace": True})
+            sources.append({"id": "ws_agent_legacy", "label": f"{ws.name}/.agent/skills", "path": ws / ".agent" / "skills", "direct_ag": False, "shared_hub": False, "workspace": True})
     return sources
 
 
@@ -321,69 +1055,34 @@ def read_antigravity_manifest(home: Path) -> dict:
 
 
 def write_antigravity_manifest(home: Path, data: dict) -> Path:
-    p = get_antigravity_manifest_path(home)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return p
+    return write_json_file(get_antigravity_manifest_path(home), data)
 
 
 def read_stash_manifest(home: Path) -> dict:
     p = get_antigravity_stash_manifest_path(home)
-    if not p.exists():
-        return {}
     try:
-        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        data = read_json_file(p, {})
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
 def write_stash_manifest(home: Path, data: dict) -> None:
-    p = get_antigravity_stash_manifest_path(home)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-
-def validate_skill_folder_name(skill_name: str) -> str:
-    clean = (skill_name or "").strip()
-    if not clean or "/" in clean or "\\" in clean or clean in (".", "..") or ".." in clean:
-        raise ValueError(f"Invalid skill name: {skill_name!r}")
-    return clean
+    write_json_file(get_antigravity_stash_manifest_path(home), data)
 
 
 def estimate_skill_tokens(skill_dir: Path, name: str, description: str) -> int:
-    # Antigravity loads skill metadata (name + description + header overhead) into context
     base_chars = len(name) + len(description)
     md = skill_dir / "SKILL.md"
     if base_chars == 0 and md.exists():
         try:
-            text = md.read_text(encoding="utf-8", errors="ignore")[:800]
-            base_chars = len(text)
+            base_chars = len(md.read_text(encoding="utf-8", errors="ignore")[:800])
         except OSError:
             pass
     return max(20, int(round(base_chars / 3.6)) + 16)
 
 
-def is_same_resolved_dir(a: Path, b: Path) -> bool:
-    try:
-        return a.exists() and b.exists() and a.resolve() == b.resolve()
-    except OSError:
-        return False
-
-
 def set_antigravity_skill_state(home: Path, skill_name: str, enabled: bool) -> dict:
-    """Enable or disable a skill specifically for Google Antigravity IDE.
-
-    Non-destructive:
-    - Disabling adds the skill to ~/.gemini/config/skills.json ("exclude") AND
-      moves/records any direct copies/symlinks inside Antigravity/Gemini-specific
-      folders (~/.gemini/config/skills, ~/.gemini/antigravity/skills,
-      ~/.gemini/antigravity-cli/skills, ~/.gemini/skills) into
-      ~/.gemini/.antigravity-disabled/ so Antigravity cannot bypass skills.json.
-      Never modifies ~/.agents/skills, ~/.hermes/skills, ~/.claude/skills, etc.
-    - Enabling removes the skill from ~/.gemini/config/skills.json ("exclude") AND
-      restores any stashed Antigravity folders/symlinks.
-    """
     skill_name = validate_skill_folder_name(skill_name)
     manifest = read_antigravity_manifest(home)
     excludes = [x for x in manifest.get("exclude", []) if isinstance(x, str)]
@@ -393,59 +1092,23 @@ def set_antigravity_skill_state(home: Path, skill_name: str, enabled: bool) -> d
 
     if not enabled:
         if skill_name not in excludes:
-            excludes.append(skill_name)
-            excludes = sorted(set(excludes))
+            excludes = sorted(set(excludes + [skill_name]))
             manifest["exclude"] = excludes
             write_antigravity_manifest(home, manifest)
             actions.append("Added to ~/.gemini/config/skills.json exclude list")
-        else:
-            actions.append("Already listed in ~/.gemini/config/skills.json exclude list")
 
         skill_stash_entries = list(stash.get(skill_name, []))
         for src in get_antigravity_sources(home):
             if not src.get("direct_ag"):
                 continue
             parent = src["path"]
-            # Safety guard: if user symlinked the entire folder to ~/.agents/skills, never touch master files!
             if is_same_resolved_dir(parent, agents_skills_dir):
                 continue
-            item = parent / skill_name
-            if not (item.exists() or item.is_symlink()):
-                continue
-
-            if item.is_symlink():
-                link_target = os.readlink(item)
-                item.unlink()
-                skill_stash_entries = [
-                    e for e in skill_stash_entries
-                    if e.get("original_path") != str(item)
-                ]
-                skill_stash_entries.append({
-                    "kind": "symlink",
-                    "source_id": src["id"],
-                    "source_label": src["label"],
-                    "original_path": str(item),
-                    "target": link_target,
-                })
-                actions.append(f"Paused symlink in {src['label']}")
-            elif item.is_dir():
-                stash_dst = get_antigravity_stash_dir(home) / src["id"] / skill_name
-                stash_dst.parent.mkdir(parents=True, exist_ok=True)
-                if stash_dst.exists():
-                    shutil.rmtree(stash_dst)
-                shutil.move(str(item), str(stash_dst))
-                skill_stash_entries = [
-                    e for e in skill_stash_entries
-                    if e.get("original_path") != str(item)
-                ]
-                skill_stash_entries.append({
-                    "kind": "dir",
-                    "source_id": src["id"],
-                    "source_label": src["label"],
-                    "original_path": str(item),
-                    "stash_path": str(stash_dst),
-                })
-                actions.append(f"Stashed folder from {src['label']} (reversible)")
+            st = stash_item_safely(parent / skill_name, get_antigravity_stash_dir(home), src["id"], skill_name, src["label"])
+            if st:
+                skill_stash_entries = [e for e in skill_stash_entries if e.get("original_path") != st["original_path"]]
+                skill_stash_entries.append(st)
+                actions.append(f"Paused in {src['label']}")
 
         if skill_stash_entries:
             stash[skill_name] = skill_stash_entries
@@ -453,7 +1116,6 @@ def set_antigravity_skill_state(home: Path, skill_name: str, enabled: bool) -> d
 
         return {"ok": True, "skill": skill_name, "enabled": False, "actions": actions}
 
-    # Re-enabling
     if skill_name in excludes:
         excludes = [x for x in excludes if x != skill_name]
         if excludes:
@@ -463,44 +1125,15 @@ def set_antigravity_skill_state(home: Path, skill_name: str, enabled: bool) -> d
         write_antigravity_manifest(home, manifest)
         actions.append("Removed from ~/.gemini/config/skills.json exclude list")
 
-    restored_any = False
     entries = stash.pop(skill_name, [])
-    for entry in entries:
-        orig = Path(entry["original_path"])
-        orig.parent.mkdir(parents=True, exist_ok=True)
-        if orig.exists() or orig.is_symlink():
-            continue
-        if entry.get("kind") == "symlink":
-            target = entry.get("target", "")
-            if target:
-                try:
-                    os.symlink(target, orig, target_is_directory=True)
-                    restored_any = True
-                    actions.append(f"Restored symlink in {entry.get('source_label', orig.parent)}")
-                except OSError:
-                    target_path = Path(target)
-                    if target_path.exists() and target_path.is_dir():
-                        shutil.copytree(target_path, orig)
-                        restored_any = True
-                        actions.append(f"Restored copy in {entry.get('source_label', orig.parent)}")
-        elif entry.get("kind") == "dir":
-            stash_path = Path(entry.get("stash_path", ""))
-            if stash_path.exists():
-                shutil.move(str(stash_path), str(orig))
-                restored_any = True
-                actions.append(f"Restored folder to {entry.get('source_label', orig.parent)}")
-
     if entries:
+        actions.extend(restore_stashed_entries(entries))
         write_stash_manifest(home, stash)
-
-    if not actions and not restored_any:
-        actions.append("Already enabled for Antigravity IDE")
 
     return {"ok": True, "skill": skill_name, "enabled": True, "actions": actions}
 
 
 def scan_antigravity_skills(home: Path, workspace_dir: Path | None = None) -> dict:
-    """Discover all skills visible to or disabled in Google Antigravity IDE."""
     manifest_error = None
     try:
         manifest = read_antigravity_manifest(home)
@@ -529,80 +1162,52 @@ def scan_antigravity_skills(home: Path, workspace_dir: Path | None = None) -> di
             }
         return skills_map[folder_name]
 
-    # 1. Scan active directories
-    seen_resolved_dirs = set()
     for src in get_antigravity_sources(home, workspace_dir=workspace_dir):
         p = src["path"]
         exists = p.exists() and p.is_dir()
-        scanned_paths.append({
-            "id": src["id"],
-            "label": src["label"],
-            "path": str(p),
-            "exists": exists,
-            "workspace": bool(src.get("workspace")),
-        })
+        scanned_paths.append({"id": src["id"], "label": src["label"], "path": str(p), "exists": exists, "workspace": bool(src.get("workspace"))})
         if not exists:
             continue
-
         is_symlink_to_agents = src.get("direct_ag") and is_same_resolved_dir(p, agents_skills_dir)
-        resolved_key = str(p.resolve())
 
         for child in sorted(p.iterdir()):
-            if child.name.startswith("."):
+            if child.name.startswith(".") or not child.is_dir() or not (child / "SKILL.md").exists():
                 continue
-            if not child.is_dir():
-                continue
-            md = child / "SKILL.md"
-            if not md.exists():
-                continue
-
             rec = ensure_record(child.name)
             label = src["label"] + (" (→ ~/.agents/skills)" if is_symlink_to_agents else "")
             if label not in rec["active_sources"]:
                 rec["active_sources"].append(label)
-
             if src.get("direct_ag") and not is_symlink_to_agents:
                 rec["has_direct_bypass_copy"] = True
-
             if not rec["description"]:
-                text = md.read_text(encoding="utf-8", errors="ignore")
-                fm = parse_frontmatter(text)
-                rec["display_name"] = fm.get("name") or child.name
-                rec["description"] = fm.get("description", "")
-                rec["approx_tokens"] = estimate_skill_tokens(child, rec["display_name"], rec["description"])
+                dname, desc = read_skill_md_meta(child)
+                rec["display_name"] = dname
+                rec["description"] = desc
+                rec["approx_tokens"] = estimate_skill_tokens(child, dname, desc)
 
-        seen_resolved_dirs.add(resolved_key)
-
-    # 2. Include stashed (disabled) skills so users can re-enable them even if they were Antigravity-only
     for skill_name, entries in stash.items():
         rec = ensure_record(skill_name)
         for entry in entries:
             lbl = entry.get("source_label") or str(Path(entry.get("original_path", "")).parent)
             if lbl not in rec["stashed_sources"]:
                 rec["stashed_sources"].append(lbl)
-            if not rec["description"] and entry.get("kind") == "dir":
-                sp = Path(entry.get("stash_path", ""))
-                md = sp / "SKILL.md"
-                if md.exists():
-                    text = md.read_text(encoding="utf-8", errors="ignore")
-                    fm = parse_frontmatter(text)
-                    rec["display_name"] = fm.get("name") or skill_name
-                    rec["description"] = fm.get("description", "")
-                    rec["approx_tokens"] = estimate_skill_tokens(sp, rec["display_name"], rec["description"])
+            raw_sp = entry.get("stash_path")
+            if not rec["description"] and entry.get("kind") == "dir" and isinstance(raw_sp, str) and raw_sp.strip():
+                sp = Path(raw_sp)
+                if (sp / "SKILL.md").exists():
+                    dname, desc = read_skill_md_meta(sp)
+                    rec["display_name"] = dname
+                    rec["description"] = desc
+                    rec["approx_tokens"] = estimate_skill_tokens(sp, dname, desc)
 
-    # 3. Include manifest-only excluded skills (e.g., manually added to skills.json)
     for ex_name in sorted(excludes):
         ensure_record(ex_name)
 
-    # Compute final status per skill
     items = []
     active_count = 0
     disabled_count = 0
     active_tokens = 0
     for name, rec in skills_map.items():
-        # A skill is truly disabled only if:
-        # - It has no direct bypass copy in ~/.gemini/antigravity/skills etc., AND
-        # - Either it's in skills.json exclude OR it only exists in stash (no active sources)
         if rec["has_direct_bypass_copy"]:
             status = "active"
             note = "Loaded directly from a ~/.gemini folder (click Disable to pause & exclude cleanly)." if rec["in_exclude_manifest"] else ""
@@ -615,7 +1220,6 @@ def scan_antigravity_skills(home: Path, workspace_dir: Path | None = None) -> di
         else:
             status = "disabled"
             note = ""
-
         rec["status"] = status
         rec["note"] = note
         if status == "active":
@@ -626,7 +1230,6 @@ def scan_antigravity_skills(home: Path, workspace_dir: Path | None = None) -> di
         items.append(rec)
 
     items.sort(key=lambda x: (0 if x["status"] == "active" else 1, x["name"].lower()))
-
     manifest_path = get_antigravity_manifest_path(home)
     return {
         "ok": True,
@@ -648,19 +1251,6 @@ def scan_antigravity_skills(home: Path, workspace_dir: Path | None = None) -> di
 # ---------------------------------------------------------------------------
 # Skill ZIP Parsing, Install & Uninstall
 # ---------------------------------------------------------------------------
-
-def parse_frontmatter(md_text: str):
-    match = re.match(r"^\s*---\s*\r?\n(.*?)\r?\n---", md_text, re.DOTALL)
-    if not match:
-        return {}
-    block = match.group(1)
-    result = {}
-    for line in block.splitlines():
-        if ":" in line and not line.startswith(" ") and not line.startswith("\t"):
-            k, v = line.split(":", 1)
-            result[k.strip()] = v.strip().strip('"').strip("'")
-    return result
-
 
 def is_junk_member(name: str) -> bool:
     parts = Path(name).parts
@@ -688,10 +1278,7 @@ def validate_and_inspect_zip(zip_bytes: bytes):
         if not valid_members:
             raise ValueError("This ZIP file is empty.")
 
-        skill_md_candidates = [
-            info for info in valid_members
-            if Path(info.filename).name.lower() == "skill.md"
-        ]
+        skill_md_candidates = [info for info in valid_members if Path(info.filename).name.lower() == "skill.md"]
         if not skill_md_candidates:
             raise ValueError("No SKILL.md file found inside this ZIP package.")
 
@@ -718,10 +1305,7 @@ def validate_and_inspect_zip(zip_bytes: bytes):
                 rel = p
             rel_posix = rel.as_posix()
             is_exec = bool((info.external_attr >> 16) & 0o111) or rel_posix.endswith((".py", ".sh", ".command"))
-            extracted_files[rel_posix] = {
-                "data": zf.read(info),
-                "executable": is_exec,
-            }
+            extracted_files[rel_posix] = {"data": zf.read(info), "executable": is_exec}
 
         return {
             "name": skill_name,
@@ -742,9 +1326,7 @@ def hermes_uses_agents_external_dir(home: Path, agents_skills_dir: Path) -> bool
     except OSError:
         return False
     return "external_dirs" in text and (
-        "~/.agents/skills" in text
-        or str(agents_skills_dir) in text
-        or ".agents/skills" in text
+        "~/.agents/skills" in text or str(agents_skills_dir) in text or ".agents/skills" in text
     )
 
 
@@ -760,6 +1342,17 @@ def link_or_copy(src: Path, dst: Path) -> str:
     except OSError:
         shutil.copytree(src, dst)
         return "copied"
+
+
+def clear_platform_stash_for_skill(home: Path, plat_id: str, skill_name: str) -> None:
+    _, sm_path = get_platform_stash_paths(home, plat_id)
+    if not sm_path.exists():
+        return
+    st_data = read_json_file(sm_path, {})
+    if isinstance(st_data, dict) and skill_name in st_data:
+        for entry in st_data.pop(skill_name, []):
+            safe_delete_stashed_entry(entry)
+        write_json_file(sm_path, st_data)
 
 
 def install_skill(zip_bytes: bytes, selected_ids: list, ignore_antigravity: bool = False):
@@ -798,7 +1391,6 @@ def install_skill(zip_bytes: bytes, selected_ids: list, ignore_antigravity: bool
 
     selected_set = set(selected_ids)
     if ignore_antigravity:
-        # Prevent Antigravity from picking it up via direct ~/.gemini paths
         selected_set.discard("antigravity")
         selected_set.discard("gemini")
 
@@ -806,6 +1398,11 @@ def install_skill(zip_bytes: bytes, selected_ids: list, ignore_antigravity: bool
     for plat in get_platforms(home):
         pid = plat["id"]
         if pid == "agents":
+            clear_platform_stash_for_skill(home, "chatgpt", skill_name)
+            cur_codex = read_codex_disabled_skills(home)
+            if skill_name in cur_codex:
+                cur_codex.discard(skill_name)
+                write_codex_disabled_skills(home, sorted(cur_codex))
             results.append({
                 "id": pid,
                 "name": plat["short"],
@@ -831,19 +1428,38 @@ def install_skill(zip_bytes: bytes, selected_ids: list, ignore_antigravity: bool
         if pid not in selected_set:
             continue
 
-        if pid == "hermes" and hermes_uses_agents_external_dir(home, agents_skills_dir):
-            results.append({
-                "id": pid,
-                "name": plat["short"],
-                "full_name": plat["name"],
-                "status": "linked",
-                "detail": f"Auto-synced via external_dirs in ~/.hermes/config.yaml ({plat['reload_hint']})",
-                "invoke": f"/{skill_name}",
-            })
-            continue
+        if pid in ("claude", "hermes", "gemini", "grok"):
+            clear_platform_stash_for_skill(home, pid, skill_name)
+
+        if pid == "hermes":
+            cur_h = set(read_hermes_disabled_skills(home))
+            if skill_name in cur_h:
+                cur_h.discard(skill_name)
+                write_hermes_disabled_skills(home, sorted(cur_h))
+            if hermes_uses_agents_external_dir(home, agents_skills_dir):
+                results.append({
+                    "id": pid,
+                    "name": plat["short"],
+                    "full_name": plat["name"],
+                    "status": "linked",
+                    "detail": f"Auto-synced via external_dirs in ~/.hermes/config.yaml ({plat['reload_hint']})",
+                    "invoke": f"/{skill_name}",
+                })
+                continue
+
+        if pid == "gemini":
+            cur_g = set(read_gemini_disabled_skills(home))
+            if skill_name in cur_g:
+                cur_g.discard(skill_name)
+                write_gemini_disabled_skills(home, sorted(cur_g))
+
+        if pid == "grok":
+            cur_gk = set(read_grok_disabled_skills(home))
+            if skill_name in cur_gk:
+                cur_gk.discard(skill_name)
+                write_grok_disabled_skills(home, sorted(cur_gk))
 
         if pid == "antigravity":
-            # Ensure not left excluded if user explicitly opted to install for Antigravity
             set_antigravity_skill_state(home, skill_name, enabled=True)
             if is_same_resolved_dir(plat["skills_dir"], agents_skills_dir):
                 results.append({
@@ -900,8 +1516,8 @@ def uninstall_skill(skill_name: str):
             shutil.rmtree(target)
             removed.append(plat["short"])
 
-    # Also clean extra Antigravity paths & exclude entry
     for extra in [
+        home / ".codex" / "skills" / skill_name,
         home / ".gemini" / "antigravity" / "skills" / skill_name,
         home / ".gemini" / "antigravity-cli" / "skills" / skill_name,
     ]:
@@ -910,14 +1526,28 @@ def uninstall_skill(skill_name: str):
         elif extra.is_dir():
             shutil.rmtree(extra)
 
-    # Clean stash & exclude entry if present
-    stash = read_stash_manifest(home)
-    if skill_name in stash:
-        for entry in stash.pop(skill_name, []):
-            sp = Path(entry.get("stash_path", ""))
-            if sp.exists() and sp.is_dir():
-                shutil.rmtree(sp)
-        write_stash_manifest(home, stash)
+    for m in PLATFORM_WINDOWS_META:
+        clear_platform_stash_for_skill(home, m["id"], skill_name)
+
+    for reader, writer in [
+        (read_codex_disabled_skills, write_codex_disabled_skills),
+        (read_hermes_disabled_skills, write_hermes_disabled_skills),
+        (read_gemini_disabled_skills, write_gemini_disabled_skills),
+        (read_grok_disabled_skills, write_grok_disabled_skills),
+    ]:
+        try:
+            cur = set(reader(home))
+            if skill_name in cur:
+                cur.discard(skill_name)
+                writer(home, sorted(cur))
+        except Exception:
+            pass
+
+    ag_stash = read_stash_manifest(home)
+    if skill_name in ag_stash:
+        for entry in ag_stash.pop(skill_name, []):
+            safe_delete_stashed_entry(entry)
+        write_stash_manifest(home, ag_stash)
 
     try:
         manifest = read_antigravity_manifest(home)
@@ -959,13 +1589,14 @@ def list_installed_skills():
 
 def reveal_in_file_manager(path_str: str):
     p = Path(path_str).expanduser().resolve()
+    home = get_home()
     if not p.exists():
-        # If skills.json doesn't exist yet, create an empty valid one when asked to open it
-        home = get_home()
         if p == get_antigravity_manifest_path(home):
             write_antigravity_manifest(home, {"exclude": []})
+        elif p.parent.exists():
+            p = p.parent
         else:
-            return False, "File or folder not found."
+            return False, "File or folder not found yet."
     sys_name = platform.system()
     try:
         if sys_name == "Darwin":
@@ -979,17 +1610,22 @@ def reveal_in_file_manager(path_str: str):
         return False, str(exc)
 
 
+# ---------------------------------------------------------------------------
+# Visual Browser GUI (Zero External JS/CSS Libraries)
+# ---------------------------------------------------------------------------
+
 INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Easy AI Skill Installer</title>
+<title>Easy AI Skill Installer v1.2</title>
 <style>
   :root {
     --bg: #0a0d14;
     --surface: #121722;
     --surface-2: #192131;
+    --surface-3: #101624;
     --border: rgba(255,255,255,0.09);
     --text: #f5f8fd;
     --muted: #9aa7bd;
@@ -1007,10 +1643,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
     line-height: 1.5;
-    padding: 26px 18px 64px;
+    padding: 26px 18px 72px;
     min-height: 100vh;
   }
-  .wrap { max-width: 880px; margin: 0 auto; }
+  .wrap { max-width: 1080px; margin: 0 auto; }
   header {
     display: flex; justify-content: space-between; align-items: center;
     gap: 14px; margin-bottom: 22px; flex-wrap: wrap;
@@ -1033,22 +1669,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 18px; padding: 22px 24px; margin-bottom: 18px;
   }
-  .card.ag-card {
-    border-color: rgba(56,189,248,0.28);
-  }
+  .card.ag-card { border-color: rgba(56,189,248,0.28); }
+  .card.windows-card { border-color: rgba(24,224,164,0.24); }
   .step {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 11px; font-weight: 800; letter-spacing: 0.06em;
     text-transform: uppercase; color: var(--mint); margin-bottom: 6px;
   }
   .step.blue { color: var(--blue); }
-  h2 { font-size: 17px; margin-bottom: 10px; }
+  h2 { font-size: 17.5px; margin-bottom: 10px; }
   .hint { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
 
   .dropzone {
     border: 2px dashed rgba(24,224,164,0.40);
     background: rgba(24,224,164,0.04);
-    border-radius: 14px; padding: 26px 20px; text-align: center;
+    border-radius: 14px; padding: 24px 20px; text-align: center;
     cursor: pointer; transition: all 0.18s ease;
   }
   .dropzone.dragover { border-color: var(--mint); background: rgba(24,224,164,0.12); transform: scale(1.01); }
@@ -1071,8 +1706,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .ready-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
   .skill-name { font-size: 16px; font-weight: 800; color: var(--mint); }
   .pill {
-    font-size: 11px; padding: 3px 9px; border-radius: 999px;
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
     background: rgba(255,255,255,0.08); color: var(--muted);
+    white-space: nowrap;
   }
   .pill.green { background: rgba(24,224,164,0.16); color: var(--mint); font-weight: 700; }
   .pill.amber { background: rgba(245,158,11,0.16); color: #fcd34d; font-weight: 700; }
@@ -1130,12 +1766,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .code-cmd.ignored { background: rgba(245,158,11,0.16); color: #fcd34d; }
 
-  .toolbar { display: flex; gap: 9px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
   .btn-act {
     background: rgba(255,255,255,0.07); border: 1px solid var(--border);
-    color: var(--text); padding: 8px 12px; border-radius: 10px;
-    font-size: 12.3px; font-weight: 700; cursor: pointer; text-decoration: none;
-    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--text); padding: 7px 11px; border-radius: 9px;
+    font-size: 12px; font-weight: 700; cursor: pointer; text-decoration: none;
+    display: inline-flex; align-items: center; gap: 5px;
   }
   .btn-act:hover { background: rgba(255,255,255,0.14); }
   .btn-act.primary { border-color: rgba(24,224,164,0.5); color: var(--mint); background: rgba(24,224,164,0.08); }
@@ -1144,6 +1780,116 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .btn-act:disabled { opacity: 0.4; cursor: not-allowed; }
   .btn-act.danger { color: #fca5a5; border-color: rgba(248,113,113,0.35); }
 
+  /* 5 Dedicated AI Platform Windows Grid */
+  .pw-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(460px, 1fr));
+    gap: 14px;
+  }
+  @media (max-width: 560px) {
+    .pw-grid { grid-template-columns: 1fr; }
+  }
+  .pw-win {
+    background: var(--surface-3);
+    border: 1px solid rgba(255,255,255,0.11);
+    border-radius: 15px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.28);
+  }
+  .pw-titlebar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    background: rgba(255,255,255,0.035);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .pw-left { display: flex; align-items: center; gap: 10px; }
+  .traffic-dots { display: flex; gap: 5px; }
+  .traffic-dots span { width: 9px; height: 9px; border-radius: 50%; display: block; opacity: 0.8; }
+  .dot-r { background: #ef4444; }
+  .dot-y { background: #f59e0b; }
+  .dot-g { background: #10b981; }
+  .pw-dot-accent { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .pw-title { font-size: 14.5px; font-weight: 800; }
+  .pw-sub { font-size: 11px; color: var(--muted); }
+  .pw-body { padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .pw-controls { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .pw-search {
+    flex: 1 1 130px; min-width: 110px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--text); padding: 6px 10px; border-radius: 8px; font-size: 12px;
+  }
+  .pw-search:focus { outline: none; border-color: var(--mint); }
+  .pw-list {
+    display: flex; flex-direction: column; gap: 7px;
+    max-height: 270px; overflow-y: auto; padding-right: 2px;
+  }
+  .pw-skill-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 9px 11px; border-radius: 10px;
+  }
+  .pw-skill-row.is-disabled { opacity: 0.72; border-style: dashed; }
+  .pw-skill-info { min-width: 0; flex: 1; }
+  .pw-skill-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pw-skill-name { font-size: 13px; font-weight: 800; color: var(--text); }
+  .pw-skill-desc { font-size: 11.4px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .pw-skill-src { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+  .pw-footer {
+    padding: 9px 14px;
+    background: rgba(0,0,0,0.22);
+    border-top: 1px solid var(--border);
+    font-size: 11.2px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Toggle Switch */
+  .switch-wrap { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; cursor: pointer; }
+  .switch-lbl { font-size: 11px; font-weight: 700; min-width: 50px; text-align: right; }
+  .switch-lbl.on { color: var(--mint); }
+  .switch-lbl.off { color: #fcd34d; }
+  .switch {
+    position: relative; display: inline-block; width: 40px; height: 22px; flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; cursor: pointer; inset: 0;
+    background: rgba(255,255,255,0.16); border-radius: 999px;
+    transition: background 0.18s ease;
+  }
+  .slider:before {
+    content: ""; position: absolute; height: 16px; width: 16px; left: 3px; bottom: 3px;
+    background: #ffffff; border-radius: 50%; transition: transform 0.18s ease;
+  }
+  .switch input:checked + .slider { background: var(--mint); }
+  .switch input:checked + .slider:before { transform: translateX(18px); background: #03150f; }
+  .switch input:disabled + .slider { opacity: 0.45; cursor: wait; }
+
+  /* Expanded Pop-Out Modal Window */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(4, 7, 12, 0.78);
+    backdrop-filter: blur(5px); display: none; align-items: center; justify-content: center;
+    padding: 20px; z-index: 90;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-win {
+    width: min(760px, 100%); max-height: 86vh; display: flex; flex-direction: column;
+    background: var(--surface); border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 18px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+  }
+  .modal-win .pw-list { max-height: 52vh; }
+
+  /* Antigravity Section */
   .ag-head-row {
     display: flex; justify-content: space-between; align-items: flex-start;
     gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
@@ -1155,7 +1901,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     color: var(--text); padding: 8px 12px; border-radius: 10px; font-size: 12.8px;
   }
   .ag-search:focus { outline: none; border-color: var(--blue); }
-
   .ws-row {
     display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
     background: rgba(255,255,255,0.025); border: 1px solid var(--border);
@@ -1167,8 +1912,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .ws-input:focus { outline: none; border-color: var(--blue); }
-
-  .ag-list { display: flex; flex-direction: column; gap: 8px; max-height: 430px; overflow-y: auto; padding-right: 2px; }
+  .ag-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; padding-right: 2px; }
   .ag-row {
     display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
     background: var(--surface-2); border: 1px solid var(--border);
@@ -1181,8 +1925,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .ag-desc { font-size: 12px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 560px; }
   .ag-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
   .ag-empty {
-    text-align: center; padding: 22px 14px; font-size: 13px; color: var(--muted);
-    background: rgba(255,255,255,0.02); border-radius: 11px; border: 1px dashed var(--border);
+    text-align: center; padding: 18px 14px; font-size: 12.5px; color: var(--muted);
+    background: rgba(255,255,255,0.02); border-radius: 10px; border: 1px dashed var(--border);
   }
   .ag-footnote { font-size: 11.8px; color: var(--muted); margin-top: 11px; }
 
@@ -1226,8 +1970,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="brand">
       <div class="icon">⚡</div>
       <div>
-        <h1>Easy AI Skill Installer</h1>
-        <div class="sub">Install any <code>SKILL.md</code> .zip across Hermes, Claude, Antigravity IDE, Codex, Gemini, Grok &amp; Cursor.</div>
+        <h1>Easy AI Skill Installer <span class="pill blue" style="vertical-align:middle;margin-left:6px;">v1.2</span></h1>
+        <div class="sub">Install &amp; toggle <code>SKILL.md</code> skills individually across Claude, ChatGPT, Hermes AI, Gemini, Grok &amp; Antigravity IDE.</div>
       </div>
     </div>
     <button class="btn-close" id="btn-quit" type="button">Close Installer</button>
@@ -1257,7 +2001,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <section class="card">
     <div class="step">Step 2 of 3 — 1-Click Local Install</div>
     <h2>Install Automatically into Hermes &amp; Local AI Apps</h2>
-    <p class="hint">Detected AI apps on your computer are marked <strong>Found</strong>. Clicking install saves one master copy to <code>~/.agents/skills/</code> and links every checked app so updates stay in sync.</p>
+    <p class="hint">Detected AI apps on your computer are marked <strong>Found</strong>. Clicking install saves one master copy to <code>~/.agents/skills/</code> and links every checked app.</p>
     <div class="plat-grid" id="plat-grid"></div>
 
     <label class="ag-ignore-box" for="chk-ignore-antigravity">
@@ -1265,13 +2009,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div>
         <div class="ag-ignore-title">Ignore this skill in Google Antigravity IDE</div>
         <div class="plat-sub">
-          Adds this skill to <code>~/.gemini/config/skills.json</code> (<code>exclude</code>) and skips Antigravity &amp; <code>~/.gemini/skills</code> folders so Antigravity IDE won't load it or spend context tokens on it. Gemini CLI still loads it automatically from <code>~/.agents/skills</code>, and Hermes, Claude, Codex, Grok &amp; Cursor install normally.
+          Adds this skill to <code>~/.gemini/config/skills.json</code> (<code>exclude</code>) and skips Antigravity &amp; <code>~/.gemini/skills</code> folders so Antigravity IDE won't load it or spend context tokens on it. Other selected apps install normally.
         </div>
       </div>
     </label>
 
     <button class="btn-big" id="btn-install" type="button" disabled>Drop a Skill .zip Above to Install</button>
     <div class="banner" id="banner"></div>
+  </section>
+
+  <section class="card windows-card" id="platform-windows-section">
+    <div class="ag-head-row">
+      <div>
+        <div class="step">AI Platform Skill Windows</div>
+        <h2>Manage Installed Skills Per AI Platform (Enable / Disable)</h2>
+      </div>
+      <button class="btn-act" id="btn-pw-refresh-all" type="button">↻ Refresh All 5 Windows</button>
+    </div>
+    <p class="hint">
+      Each AI platform below has its own isolated window. Flip any switch to <strong>Enable</strong> or <strong>Disable</strong> a skill strictly for that platform without deleting your master copy or affecting the other platforms. Click <strong>⤢ Expand</strong> to open any platform in a larger focused window.
+    </p>
+    <div class="pw-grid" id="pw-grid"></div>
   </section>
 
   <section class="card ag-card" id="ag-section">
@@ -1283,11 +2041,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div class="ag-stats" id="ag-stats"></div>
     </div>
     <p class="hint">
-      Scans all Google Antigravity global skill folders (<code>~/.gemini/config/skills</code>, <code>~/.gemini/antigravity/skills</code>, <code>~/.gemini/antigravity-cli/skills</code>, <code>~/.gemini/skills</code>, and <code>~/.agents/skills</code>) plus <code>~/.gemini/config/skills.json</code>. Disable unwanted skills here without deleting them from Hermes, Claude, or Codex.
+      Scans Google Antigravity global skill folders (<code>~/.gemini/config/skills</code>, <code>~/.gemini/antigravity/skills</code>, <code>~/.gemini/antigravity-cli/skills</code>, <code>~/.gemini/skills</code>, and <code>~/.agents/skills</code>) plus <code>~/.gemini/config/skills.json</code>.
     </p>
 
     <div class="toolbar">
-      <input class="ag-search" id="ag-search" type="search" placeholder="Filter skills (e.g. remotion, reanimate)..." />
+      <input class="ag-search" id="ag-search" type="search" placeholder="Filter Antigravity skills (e.g. remotion, reanimate)..." />
       <button class="btn-act active-tab" type="button" data-ag-filter="all">All</button>
       <button class="btn-act" type="button" data-ag-filter="active">Active</button>
       <button class="btn-act" type="button" data-ag-filter="disabled">Disabled</button>
@@ -1304,7 +2062,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="banner err" id="ag-error"></div>
     <div class="ag-list" id="ag-list"></div>
     <div class="ag-footnote">
-      After disabling or re-enabling skills, fully restart <strong>Google Antigravity IDE</strong> (or run <code>/skills reload</code> in Antigravity CLI) and check <strong>Settings → Antigravity Settings</strong> to confirm the updated token usage.
+      After disabling or re-enabling skills, fully restart <strong>Google Antigravity IDE</strong> (or run <code>/skills reload</code> in Antigravity CLI) and check <strong>Settings → Antigravity Settings</strong>.
     </div>
   </section>
 
@@ -1321,10 +2079,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </section>
 
   <section class="card" id="installed-card" style="display:none;">
-    <div class="step">Installed Skills</div>
-    <h2>Manage Shared Skills on This Computer</h2>
+    <div class="step">Shared Master Hub (~/.agents/skills)</div>
+    <h2>Uninstall Shared Skills Completely</h2>
     <div class="installed-list" id="installed-list"></div>
   </section>
+</div>
+
+<div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal-win" id="modal-win"></div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -1336,6 +2098,10 @@ let currentSkillMd = "";
 let lastCleanZip = "";
 let lastMasterDir = "";
 let cloudAppsData = [];
+
+let pwWindows = [];
+const pwState = {};
+let expandedPlatId = null;
 
 let agData = null;
 let agFilterMode = "all";
@@ -1361,6 +2127,11 @@ const btnCopyMd = document.getElementById("btn-copy-md");
 const installedCard = document.getElementById("installed-card");
 const installedList = document.getElementById("installed-list");
 const toastEl = document.getElementById("toast");
+
+const pwGrid = document.getElementById("pw-grid");
+const btnPwRefreshAll = document.getElementById("btn-pw-refresh-all");
+const modalBackdrop = document.getElementById("modal-backdrop");
+const modalWin = document.getElementById("modal-win");
 
 const agStats = document.getElementById("ag-stats");
 const agSearch = document.getElementById("ag-search");
@@ -1422,6 +2193,230 @@ function syncIgnoreAntigravityCheckboxes() {
 
 chkIgnoreAg.addEventListener("change", syncIgnoreAntigravityCheckboxes);
 
+function getPwState(platId) {
+  if (!pwState[platId]) pwState[platId] = { query: "", filter: "all" };
+  return pwState[platId];
+}
+
+function buildPlatformWindowElement(winData, isModal = false) {
+  const st = getPwState(winData.id);
+  const q = (st.query || "").trim().toLowerCase();
+  const filtered = (winData.skills || []).filter(s => {
+    if (st.filter === "active" && s.status !== "active") return false;
+    if (st.filter === "disabled" && s.status !== "disabled") return false;
+    if (q) {
+      const hay = `${s.name} ${s.display_name} ${s.description} ${(s.sources || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const activeInView = filtered.filter(x => x.status === "active");
+  const disabledInView = filtered.filter(x => x.status === "disabled");
+
+  const container = document.createElement("div");
+  container.className = isModal ? "" : "pw-win";
+
+  const detectedPill = winData.detected
+    ? `<span class="pill green">Detected</span>`
+    : `<span class="pill">Not Installed Yet</span>`;
+
+  const actionRightBtn = isModal
+    ? `<button class="btn-act" type="button" data-close-modal="1">✕ Close Window</button>`
+    : `<button class="btn-act" type="button" data-expand="${winData.id}">⤢ Expand</button>`;
+
+  container.innerHTML = `
+    <div class="pw-titlebar">
+      <div class="pw-left">
+        <div class="traffic-dots"><span class="dot-r"></span><span class="dot-y"></span><span class="dot-g"></span></div>
+        <span class="pw-dot-accent" style="background:${winData.accent};"></span>
+        <div>
+          <div class="pw-title">${escapeHtml(winData.name)}</div>
+          <div class="pw-sub">${escapeHtml(winData.subtitle)}</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${detectedPill}
+        <span class="pill green">${winData.summary.active} On</span>
+        <span class="pill amber">${winData.summary.disabled} Off</span>
+        ${actionRightBtn}
+      </div>
+    </div>
+    <div class="pw-body">
+      <div class="pw-controls">
+        <input class="pw-search" type="search" value="${escapeHtml(st.query)}" placeholder="Search ${escapeHtml(winData.name)} skills..." data-pw-search="${winData.id}" />
+        <button class="btn-act ${st.filter === "all" ? "active-tab" : ""}" type="button" data-pw-filter="all">All</button>
+        <button class="btn-act ${st.filter === "active" ? "active-tab" : ""}" type="button" data-pw-filter="active">On</button>
+        <button class="btn-act ${st.filter === "disabled" ? "active-tab" : ""}" type="button" data-pw-filter="disabled">Off</button>
+        <button class="btn-act warn" type="button" data-pw-bulk="disable" ${activeInView.length === 0 ? "disabled" : ""}>Disable All</button>
+        <button class="btn-act primary" type="button" data-pw-bulk="enable" ${disabledInView.length === 0 ? "disabled" : ""}>Enable All</button>
+      </div>
+      <div class="pw-list" data-pw-list="${winData.id}"></div>
+    </div>
+    <div class="pw-footer">
+      <span>${escapeHtml(winData.cloud_note)}</span>
+      <button class="btn-act" type="button" data-pw-reveal="${encodeURIComponent(winData.config_path || winData.primary_dir)}">Open Folder/Config</button>
+    </div>
+  `;
+
+  const listEl = container.querySelector(`[data-pw-list="${winData.id}"]`);
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="ag-empty">${winData.skills.length ? "No skills match your filter." : `No local skills installed for ${escapeHtml(winData.name)} yet.`}</div>`;
+  } else {
+    filtered.forEach(sk => {
+      const isOn = sk.status === "active";
+      const row = document.createElement("div");
+      row.className = "pw-skill-row" + (isOn ? "" : " is-disabled");
+
+      const badges = [];
+      (sk.sources || []).forEach(s => badges.push(`<span class="pill">${escapeHtml(s)}</span>`));
+      (sk.stashed_sources || []).forEach(s => badges.push(`<span class="pill amber">Paused: ${escapeHtml(s)}</span>`));
+      if (sk.config_disabled) badges.push(`<span class="pill amber">Config disabled</span>`);
+
+      row.innerHTML = `
+        <div class="pw-skill-info">
+          <div class="pw-skill-head">
+            <span class="pw-skill-name">${escapeHtml(sk.trigger)}</span>
+          </div>
+          ${sk.description ? `<div class="pw-skill-desc" title="${escapeHtml(sk.description)}">${escapeHtml(sk.description)}</div>` : ""}
+          <div class="pw-skill-src">${badges.join("")}</div>
+        </div>
+        <label class="switch-wrap" title="${isOn ? "Disable" : "Enable"} ${escapeHtml(sk.name)} in ${escapeHtml(winData.name)}">
+          <span class="switch-lbl ${isOn ? "on" : "off"}">${isOn ? "Enabled" : "Disabled"}</span>
+          <span class="switch">
+            <input type="checkbox" ${isOn ? "checked" : ""} data-skill-toggle="${escapeHtml(sk.name)}" />
+            <span class="slider"></span>
+          </span>
+        </label>
+      `;
+
+      const toggleInput = row.querySelector("[data-skill-toggle]");
+      toggleInput.addEventListener("change", async () => {
+        const nextEnabled = toggleInput.checked;
+        toggleInput.disabled = true;
+        try {
+          await api("/api/platforms/toggle", {
+            platform: winData.id,
+            name: sk.name,
+            enabled: nextEnabled,
+          });
+          toast(`${nextEnabled ? "Enabled" : "Disabled"} ${sk.name} in ${winData.name}`);
+          await refreshAllSkillViews();
+        } catch (err) {
+          toggleInput.checked = !nextEnabled;
+          toggleInput.disabled = false;
+          toast("Error: " + err.message);
+        }
+      });
+
+      listEl.appendChild(row);
+    });
+  }
+
+  const searchInp = container.querySelector(`[data-pw-search="${winData.id}"]`);
+  searchInp.addEventListener("input", () => {
+    getPwState(winData.id).query = searchInp.value;
+    const pos = searchInp.selectionStart;
+    renderPlatformWindows();
+    const selector = isModal
+      ? `#modal-win [data-pw-search="${winData.id}"]`
+      : `#pw-grid [data-pw-search="${winData.id}"]`;
+    const fresh = document.querySelector(selector);
+    if (fresh) {
+      fresh.focus();
+      try { fresh.setSelectionRange(pos, pos); } catch (_) {}
+    }
+  });
+
+  container.querySelectorAll("[data-pw-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      getPwState(winData.id).filter = btn.dataset.pwFilter;
+      renderPlatformWindows();
+    });
+  });
+
+  container.querySelectorAll("[data-pw-bulk]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const enableFlag = btn.dataset.pwBulk === "enable";
+      const targets = (enableFlag ? disabledInView : activeInView).map(x => x.name);
+      if (!targets.length) return;
+      if (!confirm(`${enableFlag ? "Enable" : "Disable"} ${targets.length} skill(s) for ${winData.name}?\n\n${targets.join(", ")}`)) return;
+      btn.disabled = true;
+      try {
+        await api("/api/platforms/bulk-toggle", {
+          platform: winData.id,
+          names: targets,
+          enabled: enableFlag,
+        });
+        toast(`${enableFlag ? "Enabled" : "Disabled"} ${targets.length} skill(s) in ${winData.name}`);
+        await refreshAllSkillViews();
+      } catch (err) {
+        toast("Error: " + err.message);
+        btn.disabled = false;
+      }
+    });
+  });
+
+  const expandBtn = container.querySelector("[data-expand]");
+  if (expandBtn) {
+    expandBtn.addEventListener("click", () => {
+      expandedPlatId = winData.id;
+      modalBackdrop.classList.add("open");
+      renderPlatformWindows();
+    });
+  }
+
+  const closeModalBtn = container.querySelector("[data-close-modal]");
+  if (closeModalBtn) {
+    closeModalBtn.addEventListener("click", () => {
+      expandedPlatId = null;
+      modalBackdrop.classList.remove("open");
+    });
+  }
+
+  const revBtn = container.querySelector("[data-pw-reveal]");
+  if (revBtn) {
+    revBtn.addEventListener("click", () => {
+      api("/api/reveal", { path: decodeURIComponent(revBtn.dataset.pwReveal) })
+        .then(r => toast(r.message || "Opened"))
+        .catch(e => toast(e.message));
+    });
+  }
+
+  return container;
+}
+
+function renderPlatformWindows() {
+  pwGrid.innerHTML = "";
+  pwWindows.forEach(w => {
+    pwGrid.appendChild(buildPlatformWindowElement(w, false));
+  });
+  if (expandedPlatId) {
+    const found = pwWindows.find(w => w.id === expandedPlatId);
+    if (found) {
+      modalWin.innerHTML = "";
+      modalWin.appendChild(buildPlatformWindowElement(found, true));
+    }
+  }
+}
+
+modalBackdrop.addEventListener("click", e => {
+  if (e.target === modalBackdrop) {
+    expandedPlatId = null;
+    modalBackdrop.classList.remove("open");
+  }
+});
+
+async function refreshPlatformWindows() {
+  const res = await api("/api/platforms/skills");
+  pwWindows = res.windows || [];
+  renderPlatformWindows();
+}
+
+btnPwRefreshAll.addEventListener("click", () => {
+  refreshPlatformWindows().then(() => toast("Refreshed all 5 AI platform windows")).catch(e => toast(e.message));
+});
+
 function getFilteredAgSkills() {
   if (!agData || !agData.skills) return [];
   const q = (agSearch.value || "").trim().toLowerCase();
@@ -1473,20 +2468,12 @@ function renderAntigravitySection() {
     row.className = "ag-row" + (isActive ? "" : " is-disabled");
 
     const sourceChips = [];
-    (item.active_sources || []).forEach(src => {
-      sourceChips.push(`<span class="pill">${escapeHtml(src)}</span>`);
-    });
-    (item.stashed_sources || []).forEach(src => {
-      sourceChips.push(`<span class="pill amber">Paused from ${escapeHtml(src)}</span>`);
-    });
-    if (item.in_exclude_manifest) {
-      sourceChips.push(`<span class="pill amber">skills.json exclude</span>`);
-    }
+    (item.active_sources || []).forEach(src => sourceChips.push(`<span class="pill">${escapeHtml(src)}</span>`));
+    (item.stashed_sources || []).forEach(src => sourceChips.push(`<span class="pill amber">Paused from ${escapeHtml(src)}</span>`));
+    if (item.in_exclude_manifest) sourceChips.push(`<span class="pill amber">skills.json exclude</span>`);
 
     const tokPill = item.approx_tokens ? `<span class="pill">~${item.approx_tokens} tok</span>` : "";
-    const statusPill = isActive
-      ? `<span class="pill green">Active</span>`
-      : `<span class="pill amber">Disabled</span>`;
+    const statusPill = isActive ? `<span class="pill green">Active</span>` : `<span class="pill amber">Disabled</span>`;
 
     row.innerHTML = `
       <div class="ag-row-main">
@@ -1514,7 +2501,7 @@ function renderAntigravitySection() {
       try {
         await api("/api/antigravity/toggle", { name: skillName, enabled: enableFlag });
         toast(enableFlag ? `Enabled /${skillName} in Antigravity` : `Disabled /${skillName} in Antigravity`);
-        await refreshAntigravity();
+        await refreshAllSkillViews();
       } catch (err) {
         toast("Error: " + err.message);
         btn.disabled = false;
@@ -1535,6 +2522,10 @@ async function refreshAntigravity() {
     agError.style.display = "block";
     agError.textContent = err.message;
   }
+}
+
+async function refreshAllSkillViews() {
+  await Promise.all([refreshPlatformWindows(), refreshAntigravity()]);
 }
 
 document.querySelectorAll("[data-ag-filter]").forEach(btn => {
@@ -1559,14 +2550,12 @@ btnAgDisableShown.addEventListener("click", async () => {
   const activeFiltered = getFilteredAgSkills().filter(x => x.status === "active");
   if (!activeFiltered.length) return;
   const names = activeFiltered.map(x => x.name);
-  if (!confirm(`Disable ${names.length} skill(s) in Google Antigravity IDE?\n\n${names.join(", ")}\n\nThey will remain available in Hermes, Claude, Codex, and other apps.`)) {
-    return;
-  }
+  if (!confirm(`Disable ${names.length} skill(s) in Google Antigravity IDE?\n\n${names.join(", ")}`)) return;
   btnAgDisableShown.disabled = true;
   try {
     await api("/api/antigravity/bulk-toggle", { names, enabled: false });
     toast(`Disabled ${names.length} skill(s) in Antigravity IDE`);
-    await refreshAntigravity();
+    await refreshAllSkillViews();
   } catch (err) {
     toast("Error: " + err.message);
     btnAgDisableShown.disabled = false;
@@ -1628,7 +2617,7 @@ function setLoadedSkill(skill, label) {
     s.textContent = f;
     skillFilesEl.appendChild(s);
   });
-  btnInstall.textContent = `Install "/${skill.name}" into Hermes & All Selected Apps`;
+  btnInstall.textContent = `Install "/${skill.name}" into All Selected Apps`;
   btnInstall.disabled = false;
   renderCloudCards(skill.name);
 }
@@ -1648,7 +2637,7 @@ function renderInstalled(items) {
       <div style="display:flex;gap:7px;flex-wrap:wrap;">
         <button class="btn-act" data-act="zip">Show ZIP</button>
         <button class="btn-act" data-act="copy">Copy Instructions</button>
-        <button class="btn-act danger" data-act="remove">Remove</button>
+        <button class="btn-act danger" data-act="remove">Uninstall Everywhere</button>
       </div>
     `;
     row.querySelector('[data-act="zip"]').addEventListener("click", () => {
@@ -1659,12 +2648,12 @@ function renderInstalled(items) {
       toast(`Copied /${item.name} instructions!`);
     });
     row.querySelector('[data-act="remove"]').addEventListener("click", async () => {
-      if (!confirm(`Remove /${item.name} from all local AI apps?`)) return;
+      if (!confirm(`Uninstall /${item.name} from ALL local AI apps?`)) return;
       await api("/api/uninstall", { name: item.name });
       toast(`Removed /${item.name}`);
       const st = await api("/api/status");
       renderInstalled(st.installed);
-      await refreshAntigravity();
+      await refreshAllSkillViews();
     });
     installedList.appendChild(row);
   });
@@ -1693,7 +2682,7 @@ async function boot() {
 
   renderCloudCards(currentSkillName);
   renderInstalled(data.installed);
-  await refreshAntigravity();
+  await refreshAllSkillViews();
 
   if (data.installed && data.installed.length) {
     lastCleanZip = data.installed[0].zip;
@@ -1702,10 +2691,7 @@ async function boot() {
     btnShowFolder.disabled = false;
   }
 
-  if (data.has_sample) {
-    sampleRow.style.display = "flex";
-  }
-
+  if (data.has_sample) sampleRow.style.display = "flex";
   if (data.preloaded_skill) {
     currentZipB64 = "__PRELOADED__";
     setLoadedSkill(data.preloaded_skill, data.preloaded_label || "Pre-loaded ZIP");
@@ -1791,7 +2777,7 @@ btnInstall.addEventListener("click", async () => {
     toast(`Installed /${res.skill.name} locally!`);
     const st = await api("/api/status");
     renderInstalled(st.installed);
-    await refreshAntigravity();
+    await refreshAllSkillViews();
   } catch (err) {
     banner.className = "banner err";
     banner.textContent = "Install failed: " + err.message;
@@ -1891,6 +2877,10 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api/platforms/skills":
+            self.send_json(scan_all_platform_windows(get_home()))
+            return
+
         if path == "/api/antigravity/skills":
             qs = urllib.parse.parse_qs(parsed_url.query)
             ws_raw = (qs.get("workspace") or [""])[0].strip()
@@ -1967,6 +2957,33 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("platforms", []),
                     ignore_antigravity=bool(body.get("ignore_antigravity", False)),
                 ))
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/platforms/toggle":
+            try:
+                res = set_platform_skill_state(
+                    get_home(),
+                    body.get("platform", ""),
+                    body.get("name", ""),
+                    enabled=bool(body.get("enabled", False)),
+                )
+                self.send_json(res)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, status=400)
+            return
+
+        if self.path == "/api/platforms/bulk-toggle":
+            try:
+                plat_id = body.get("platform", "")
+                names = body.get("names", [])
+                enabled = bool(body.get("enabled", False))
+                if not isinstance(names, list) or not names:
+                    raise ValueError("Provide a non-empty list of skill names.")
+                home = get_home()
+                results = [set_platform_skill_state(home, plat_id, n, enabled=enabled) for n in names]
+                self.send_json({"ok": True, "platform": plat_id, "count": len(results), "results": results})
             except Exception as exc:
                 self.send_json({"error": str(exc)}, status=400)
             return
